@@ -1,0 +1,149 @@
+;;; szum-llm-tests.el --- Tests for szum-llm  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; These tests never touch the network: they cover request shaping, response
+;; extraction, error reporting and secret resolution.
+
+;;; Code:
+
+(require 'ert)
+(require 'json)
+(require 'szum-llm)
+(require 'szum-llm-credentials)
+
+(defconst szum-llm-tests--anthropic (szum-llm-model-spec "deepseek"))
+(defconst szum-llm-tests--openai (szum-llm-model-spec "qwen4-max"))
+
+(ert-deftest szum-llm-test-endpoint-anthropic ()
+  (should (equal (szum-llm-endpoint szum-llm-tests--anthropic)
+                 "https://api.deepseek.com/anthropic/v1/messages")))
+
+(ert-deftest szum-llm-test-endpoint-openai ()
+  (should (equal (szum-llm-endpoint szum-llm-tests--openai)
+                 "https://routerai.ru/api/v1/chat/completions")))
+
+(ert-deftest szum-llm-test-headers-anthropic ()
+  (let ((headers (szum-llm-build-headers szum-llm-tests--anthropic "sekrit")))
+    (should (equal (cdr (assoc "x-api-key" headers)) "sekrit"))
+    (should (equal (cdr (assoc "anthropic-version" headers)) "2023-06-01"))
+    (should-not (assoc "Authorization" headers))))
+
+(ert-deftest szum-llm-test-headers-openai ()
+  (let ((headers (szum-llm-build-headers szum-llm-tests--openai "sekrit")))
+    (should (equal (cdr (assoc "Authorization" headers)) "Bearer sekrit"))
+    (should-not (assoc "x-api-key" headers))))
+
+(ert-deftest szum-llm-test-payload-anthropic ()
+  (let* ((payload (szum-llm-build-payload szum-llm-tests--anthropic "SYS" "TEXT"))
+         (json (szum-llm-parse-json (json-encode payload)))
+         (messages (alist-get 'messages json)))
+    (should (equal (alist-get 'model json) "deepseek-v4-pro"))
+    (should (equal (alist-get 'system json) "SYS"))
+    (should (= (length messages) 1))
+    (should (equal (alist-get 'role (car messages)) "user"))
+    (should (equal (alist-get 'content (car messages)) "TEXT"))
+    (should (integerp (alist-get 'max_tokens json)))))
+
+(ert-deftest szum-llm-test-payload-openai ()
+  (let* ((payload (szum-llm-build-payload szum-llm-tests--openai "SYS" "TEXT"))
+         (json (szum-llm-parse-json (json-encode payload)))
+         (messages (alist-get 'messages json)))
+    (should (equal (alist-get 'model json) "qwen/qwen4-max"))
+    (should-not (alist-get 'system json))
+    (should (= (length messages) 2))
+    (should (equal (mapcar (lambda (message) (alist-get 'role message)) messages)
+                   '("system" "user")))
+    (should (equal (alist-get 'content (car messages)) "SYS"))
+    (should (equal (alist-get 'content (cadr messages)) "TEXT"))))
+
+(ert-deftest szum-llm-test-extract-text-openai ()
+  (should (equal (szum-llm-extract-text
+                  'openai
+                  (szum-llm-parse-json
+                   "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hello\"}}]}"))
+                 "hello")))
+
+(ert-deftest szum-llm-test-extract-text-openai-parts ()
+  (should (equal (szum-llm-extract-text
+                  'openai
+                  (szum-llm-parse-json
+                   "{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"b\"}]}}]}"))
+                 "ab")))
+
+(ert-deftest szum-llm-test-extract-text-anthropic ()
+  (should (equal (szum-llm-extract-text
+                  'anthropic
+                  (szum-llm-parse-json
+                   "{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"tool_use\",\"id\":\"x\"},{\"type\":\"text\",\"text\":\"b\"}]}"))
+                 "ab")))
+
+(ert-deftest szum-llm-test-extract-error ()
+  (let ((message (szum-llm-extract-error
+                  "{\"error\":{\"message\":\"invalid api key\",\"type\":\"authentication_error\"}}"
+                  401)))
+    (should (string-match-p "401" message))
+    (should (string-match-p "invalid api key" message))))
+
+(ert-deftest szum-llm-test-extract-error-non-json ()
+  (let ((message (szum-llm-extract-error "<html>bad gateway</html>" 502)))
+    (should (string-match-p "502" message))
+    (should (string-match-p "bad gateway" message))))
+
+(ert-deftest szum-llm-test-strip-fences ()
+  (should (equal (szum-llm-strip-fences "```rust\nfn f() {}\n```") "fn f() {}"))
+  (should (equal (szum-llm-strip-fences "~~~\nfn f() {}\n~~~") "fn f() {}"))
+  (should (equal (szum-llm-strip-fences "fn f() {}\n") "fn f() {}\n"))
+  (should (equal (szum-llm-strip-fences "```\na\n```\ntrailing") "```\na\n```\ntrailing")))
+
+(ert-deftest szum-llm-test-credentials-file ()
+  (let ((file (make-temp-file "szum-llm-creds" nil ".yaml")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "version: 1\n"
+                    "refs:\n"
+                    "  ALPHA: one\n"
+                    "  BETA: \"two three\"\n"
+                    "  GAMMA: 'four'  # trailing note\n"
+                    "records:\n"
+                    "  X:\n"
+                    "    Y: z\n"))
+          (let ((szum-llm-credentials-file file)
+                (szum-llm--secret-cache nil))
+            (should (equal (szum-llm-secret "ALPHA") "one"))
+            (should (equal (szum-llm-secret "BETA") "two three"))
+            (should (equal (szum-llm-secret "GAMMA") "four"))
+            (should-not (szum-llm-secret "Y"))))
+      (delete-file file))))
+
+(ert-deftest szum-llm-test-secret-environment-wins ()
+  (let ((process-environment
+         (cons "SZUM_LLM_TEST_SECRET=from-env" process-environment)))
+    (should (equal (szum-llm-secret "SZUM_LLM_TEST_SECRET") "from-env"))))
+
+(ert-deftest szum-llm-test-require-secret-errors ()
+  (let ((szum-llm-credentials-file "/nonexistent/szum-llm-test.yaml"))
+    (should-error (szum-llm-require-secret "SZUM_LLM_NO_SUCH_SECRET")
+                  :type 'user-error)))
+
+(ert-deftest szum-llm-test-truncation-openai ()
+  (should (szum-llm-truncated-p
+           'openai
+           (szum-llm-parse-json
+            "{\"choices\":[{\"message\":{\"content\":\"x\"},\"finish_reason\":\"length\"}]}")))
+  (should-not (szum-llm-truncated-p
+               'openai
+               (szum-llm-parse-json
+                "{\"choices\":[{\"message\":{\"content\":\"x\"},\"finish_reason\":\"stop\"}]}"))))
+
+(ert-deftest szum-llm-test-truncation-anthropic ()
+  (should (szum-llm-truncated-p
+           'anthropic
+           (szum-llm-parse-json "{\"stop_reason\":\"max_tokens\",\"content\":[]}")))
+  (should-not (szum-llm-truncated-p
+               'anthropic
+               (szum-llm-parse-json "{\"stop_reason\":\"end_turn\",\"content\":[]}"))))
+
+(provide 'szum-llm-tests)
+;;; szum-llm-tests.el ends here
