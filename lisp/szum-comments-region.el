@@ -22,7 +22,10 @@
 Comments get correct grammar and spelling plus the extra explanation a
 reader needs; code is left untouched.  Prompts for a model and for optional
 additional instructions."
-  (interactive "r")
+  (interactive
+   (if (use-region-p)
+       (list (region-beginning) (region-end))
+     (user-error "szum-comments-region: no active region")))
   (szum-comments--transform beg end "szum-comments-region"))
 
 (provide 'szum-comments-region)

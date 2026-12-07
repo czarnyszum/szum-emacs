@@ -160,5 +160,65 @@ TRANSPORT is the value used for `szum-llm-http-function'."
   (with-temp-buffer
     (should-error (szum-comments) :type 'user-error)))
 
+(defun szum-comments-tests--body-with-stop (text stop)
+  "Return an Anthropic body carrying TEXT and STOP."
+  (json-encode `(("content" . ((("type" . "text") ("text" . ,text))))
+                 ("stop_reason" . ,stop))))
+
+(ert-deftest szum-comments-test-truncated-not-applied ()
+  (with-temp-buffer
+    (insert "// old\nfn f() {}\n")
+    (setq major-mode 'rust-mode)
+    (szum-comments-tests--with-stubs
+     (lambda (_url _headers _body on-success _on-error)
+       (funcall on-success 200
+                (szum-comments-tests--body-with-stop
+                 "// new\nfn f() {}" "max_tokens")))
+     (szum-comments)
+     (should (equal (buffer-string) "// old\nfn f() {}\n"))
+     (should-not szum-comments--pending))))
+
+(ert-deftest szum-comments-test-refusal-not-applied ()
+  (with-temp-buffer
+    (insert "// old\nfn f() {}\n")
+    (setq major-mode 'rust-mode)
+    (szum-comments-tests--with-stubs
+     (lambda (_url _headers _body on-success _on-error)
+       (funcall on-success 200
+                (szum-comments-tests--body-with-stop
+                 "I can't help with that." "refusal")))
+     (szum-comments)
+     (should (equal (buffer-string) "// old\nfn f() {}\n")))))
+
+(ert-deftest szum-comments-test-missing-secret-resets-pending ()
+  (with-temp-buffer
+    (insert "// old\nfn f() {}\n")
+    (setq major-mode 'rust-mode)
+    (let ((szum-llm-credentials-file "/nonexistent/szum-emacs-creds.yaml")
+          (process-environment (cons "DEEPSEEK_API_KEY=" process-environment)))
+      (cl-letf (((symbol-function 'szum-llm-select-model)
+                 (lambda (&optional _prompt) "deepseek"))
+                ((symbol-function 'szum-comments--read-instructions)
+                 (lambda () nil)))
+        (should-error (szum-comments) :type 'user-error))
+      (should-not szum-comments--pending))))
+
+(ert-deftest szum-comments-test-cancel-then-result-ignored ()
+  (with-temp-buffer
+    (insert "// old\nfn f() {}\n")
+    (setq major-mode 'rust-mode)
+    (let (saved-success)
+      (szum-comments-tests--with-stubs
+       (lambda (_url _headers _body on-success _on-error)
+         (setq saved-success on-success))
+       (szum-comments)
+       (should szum-comments--pending)
+       (szum-comments-cancel)
+       (should-not szum-comments--pending)
+       (funcall saved-success 200
+                (szum-comments-tests--body-with-stop
+                 "// new\nfn f() {}\n" "end_turn"))
+       (should (equal (buffer-string) "// old\nfn f() {}\n"))))))
+
 (provide 'szum-comments-tests)
 ;;; szum-comments-tests.el ends here

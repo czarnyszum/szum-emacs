@@ -109,8 +109,7 @@
                     "records:\n"
                     "  X:\n"
                     "    Y: z\n"))
-          (let ((szum-llm-credentials-file file)
-                (szum-llm--secret-cache nil))
+          (let ((szum-llm-credentials-file file))
             (should (equal (szum-llm-secret "ALPHA") "one"))
             (should (equal (szum-llm-secret "BETA") "two three"))
             (should (equal (szum-llm-secret "GAMMA") "four"))
@@ -168,6 +167,35 @@
     (should (equal (plist-get spec :model) "kimi-k3"))
     (should (equal (szum-llm-endpoint spec)
                    "https://api.moonshot.ai/v1/chat/completions"))))
+
+(ert-deftest szum-llm-test-stop-reason ()
+  (should (equal (szum-llm-stop-reason
+                  'openai
+                  (szum-llm-parse-json
+                   "{\"choices\":[{\"finish_reason\":\"stop\"}]}"))
+                 "stop"))
+  (should (equal (szum-llm-stop-reason
+                  'anthropic
+                  (szum-llm-parse-json "{\"stop_reason\":\"end_turn\"}"))
+                 "end_turn")))
+
+(ert-deftest szum-llm-test-anthropic-default-max-tokens ()
+  (let* ((spec (list :format 'anthropic :model "m"
+                     :base-url "https://example.invalid" :path "/v1/messages"))
+         (json (szum-llm-parse-json
+                (json-encode (szum-llm-build-payload spec "s" "t")))))
+    (should (integerp (alist-get 'max_tokens json)))))
+
+(ert-deftest szum-llm-test-strip-fences-large ()
+  (let* ((inner (make-string 200000 ?x))
+         (text (concat "```rust\n" inner "\n```")))
+    (should (equal (szum-llm-strip-fences text) inner))))
+
+(ert-deftest szum-llm-test-error-field-with-status-200 ()
+  (let ((outcome (szum-llm--interpret-response
+                  'openai 200 "{\"error\":{\"message\":\"nope\"}}")))
+    (should (eq (car outcome) 'error))
+    (should (string-match-p "nope" (cdr outcome)))))
 
 (provide 'szum-llm-tests)
 ;;; szum-llm-tests.el ends here

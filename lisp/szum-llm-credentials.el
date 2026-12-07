@@ -32,9 +32,6 @@
   :type 'file
   :group 'szum-llm)
 
-(defvar szum-llm--secret-cache nil
-  "Cons of (MTIME . REFS-ALIST) for `szum-llm-credentials-file'.")
-
 (defun szum-llm-credentials--unquote (value)
   "Return VALUE as a plain string, stripping quotes and a trailing comment."
   (let ((trimmed (string-trim value)))
@@ -71,37 +68,45 @@
     (nreverse refs)))
 
 (defun szum-llm-credentials--refs ()
-  "Return the parsed `refs:' alist, re-reading the file when it changed."
-  (let* ((file (expand-file-name szum-llm-credentials-file))
-         (attributes (file-attributes file)))
-    (when attributes
-      (let ((mtime (nth 5 attributes)))
-        (unless (and szum-llm--secret-cache
-                     (equal (car szum-llm--secret-cache) mtime))
-          (setq szum-llm--secret-cache
-                (cons mtime
-                      (szum-llm-credentials--parse-refs
-                       (with-temp-buffer
-                         (let ((coding-system-for-read 'utf-8))
-                           (insert-file-contents file))
-                         (buffer-string))))))
-        (cdr szum-llm--secret-cache)))))
+  "Return the parsed `refs:' alist of `szum-llm-credentials-file'.
+
+The file is small and read on demand; nothing is cached, so a rotated
+secret is picked up by the next request."
+  (let ((file (expand-file-name szum-llm-credentials-file)))
+    (when (file-readable-p file)
+      (szum-llm-credentials--parse-refs
+       (with-temp-buffer
+         (let ((coding-system-for-read 'utf-8))
+           (insert-file-contents file))
+         (buffer-string))))))
 
 (defun szum-llm-secret (name)
   "Return the secret called NAME, or nil when it cannot be resolved.
 
 NAME is first looked up as an environment variable, then under `refs:' in
-`szum-llm-credentials-file'."
-  (or (let ((value (getenv name)))
-        (and value (not (string-empty-p value)) value))
-      (cdr (assoc name (szum-llm-credentials--refs)))))
+`szum-llm-credentials-file'.  No secret is cached in a variable."
+  (let ((value (getenv name)))
+    (if (and value (not (string-empty-p (string-trim value))))
+        (string-trim value)
+      (cdr (assoc name (szum-llm-credentials--refs))))))
 
 (defun szum-llm-require-secret (name)
-  "Return the secret called NAME, or signal a `user-error'."
-  (or (szum-llm-secret name)
+  "Return the secret called NAME, or signal a `user-error'.
+
+The value is checked before use: URL request construction echoes the whole
+request in some error messages, so a value with whitespace or non-ASCII
+characters could leak into a message."
+  (let ((secret (szum-llm-secret name)))
+    (cond
+     ((null secret)
       (user-error
        "szum-llm: no secret named %s; set $%s or add it under `refs:' in %s"
-       name name szum-llm-credentials-file)))
+       name name szum-llm-credentials-file))
+     ((not (string-match-p "\\`[!-~]+\\'" secret))
+      (user-error
+       "szum-llm: the secret named %s contains whitespace or non-ASCII characters"
+       name))
+     (t secret))))
 
 (provide 'szum-llm-credentials)
 ;;; szum-llm-credentials.el ends here

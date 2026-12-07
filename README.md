@@ -18,11 +18,14 @@ constitution, language detection and request machinery live.
 ## Requirements
 
 - Emacs 27.1 or newer (developed and tested against 27.1)
+- The `curl` program, used for HTTP requests
 - Network access to the provider
 - An API key for at least one provider
 
-No external Emacs packages are needed: `json`, `url`, `subr-x`, `cl-lib` and
-`ert` are all built in.
+No external Emacs packages are needed: `json`, `subr-x`, `cl-lib` and `ert`
+are all built in.  Requests go through curl rather than url.el, because
+url.el 27 aborts a request whose Authorization header receives a 401 and
+never hands the provider's error body to the caller.
 
 ## Install
 
@@ -45,7 +48,8 @@ With `use-package`:
 
 ## Credentials
 
-Keys are resolved by name, never stored in Emacs variables. Lookup order:
+Keys are resolved by name on every request, so a rotated key is picked up
+immediately. Lookup order:
 
 1. the environment variable of that name (for example `$DEEPSEEK_API_KEY`);
 2. the `refs:` block of `szum-llm-credentials-file`, which defaults to
@@ -130,6 +134,7 @@ applies that mapping and keeps `qwen4-max` as a stable selection id.
 
 - `M-x szum-comments` — rewrite the comments of the entire buffer.
 - `M-x szum-comments-region` — rewrite the comments of the active region.
+- `M-x szum-comments-cancel` — abandon the request running in this buffer.
 
 Both prompt for:
 
@@ -175,16 +180,23 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 - Read-only buffers and blank spans are rejected before any network call.
 - A non-2xx response leaves the buffer untouched and reports the provider's
   error message.
-- A response cut off at `:max-tokens` still replaces the text but emits a
-  warning that it may be incomplete.
+- A response cut off at `:max-tokens`, or stopped for any reason other than
+  normal completion (an OpenAI `content_filter`, an Anthropic `refusal`), is
+  shown in `*szum-comments result*` and never applied, so a partial answer
+  cannot truncate the buffer.
+- The replacement is atomic and uses `replace-buffer-contents`, so point,
+  markers and overlays survive and undo records a small change.
+- `M-x szum-comments-cancel` abandons the request in the current buffer; if
+  the answer still arrives it is ignored.
 
 ## Customization
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `szum-llm-models` | two entries | Model registry |
+| `szum-llm-models` | 17 entries | Model registry |
 | `szum-llm-model-default` | `nil` | Default choice in the model prompt |
 | `szum-llm-credentials-file` | `~/.dsh/.credentials.yaml` | Secret store |
+| `szum-llm-timeout` | `120` | Seconds before a request is abandoned |
 | `szum-comments-constitution` | see `lisp/szum-comments.el` | System prompt |
 | `szum-llm-http-function` | `nil` | Transport override, used by the tests |
 
@@ -203,7 +215,7 @@ with a stubbed transport.
 ## Limitations
 
 - No streaming: the answer arrives in one piece after the request completes.
-- No request timeout; a hung connection hangs the callback, not Emacs.
+- A request gives up after `szum-llm-timeout` seconds, 120 by default.
 - One turn only — no conversation history between invocations.
 - The whole buffer is sent on `szum-comments`; very large files can exceed a
   model's context window.

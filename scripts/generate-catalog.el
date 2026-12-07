@@ -29,6 +29,8 @@
 
 (defun szum-generate--provider (provider protocol)
   "Map catalog PROVIDER and PROTOCOL to a `szum-llm-providers' id."
+  (unless (member protocol '("openai" "anthropic"))
+    (error "generate-catalog: unknown protocol %S" protocol))
   (cond
    ((and (equal provider "routerai") (equal protocol "anthropic"))
     "routerai-anthropic")
@@ -105,6 +107,34 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
      "(provide 'szum-llm-catalog)\n"
      ";;; szum-llm-catalog.el ends here\n")))
 
+(defun szum-generate--validate (catalog)
+  "Signal an error unless CATALOG is complete and self-consistent."
+  (dolist (field '(source sourceCommit capturedAt))
+    (unless (alist-get field catalog)
+      (error "generate-catalog: catalog is missing %s" field)))
+  (let ((models (alist-get 'models catalog)))
+    (unless (and (listp models) models)
+      (error "generate-catalog: catalog has no models"))
+    (let ((seen nil))
+      (dolist (model models)
+        (let ((row (alist-get 'row model))
+              (protocol (alist-get 'protocol model))
+              (max-tokens (alist-get 'maxOutputTokens model)))
+          (unless (member protocol '("openai" "anthropic"))
+            (error "generate-catalog: row %S has unknown protocol %S"
+                   row protocol))
+          (unless (and (integerp max-tokens) (> max-tokens 0))
+            (error "generate-catalog: row %S has no positive maxOutputTokens"
+                   row))
+          (unless (integerp (alist-get 'contextWindow model))
+            (error "generate-catalog: row %S has no contextWindow" row))
+          (let ((slug (szum-generate--slug row)))
+            (when (string-empty-p slug)
+              (error "generate-catalog: row %S yields an empty id" row))
+            (when (member slug seen)
+              (error "generate-catalog: duplicate id %S" slug))
+            (push slug seen)))))))
+
 (defun szum-generate--main ()
   "Read the catalog named by SZUM_CATALOG and rewrite the generated file."
   (let* ((script (or load-file-name buffer-file-name))
@@ -120,11 +150,19 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
          (json-null nil))
     (unless (file-readable-p catalog-path)
       (error "generate-catalog: cannot read %s" catalog-path))
-    (let* ((catalog (json-read-file catalog-path))
-           (text (szum-generate--render catalog)))
-      (with-temp-file output (insert text))
-      (message "Wrote %s (%d models) from %s"
-               output (length (alist-get 'models catalog)) catalog-path))))
+    (let* ((coding-system-for-read 'utf-8)
+           (catalog (json-read-file catalog-path)))
+      (szum-generate--validate catalog)
+      (let ((text (szum-generate--render catalog))
+            (temp (make-temp-file "szum-catalog" nil ".el")))
+        (unwind-protect
+            (let ((coding-system-for-write 'utf-8))
+              (with-temp-file temp (insert text))
+              (rename-file temp output t))
+          (when (file-exists-p temp)
+            (delete-file temp)))
+        (message "Wrote %s (%d models) from %s"
+                 output (length (alist-get 'models catalog)) catalog-path)))))
 
 (szum-generate--main)
 

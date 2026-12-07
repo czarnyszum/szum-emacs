@@ -20,8 +20,6 @@
 ;;; Code:
 
 (require 'json)
-(require 'url)
-(require 'url-http)
 (require 'subr-x)
 (require 'szum-llm-credentials)
 (require 'szum-llm-catalog)
@@ -124,10 +122,11 @@ This is the one entry point plugins use for model selection, so that growing
   (let ((ids (szum-llm-model-ids)))
     (unless ids
       (user-error "szum-llm: `szum-llm-models' is empty"))
-    (let* ((choices (mapcar (lambda (id)
-                              (cons (plist-get (szum-llm-model-spec id) :label)
-                                    id))
-                            ids))
+    (let* ((choices (mapcar
+                     (lambda (id)
+                       (let ((entry (cdr (assoc id szum-llm-models))))
+                         (cons (or (plist-get entry :label) id) id)))
+                     ids))
            (default (or (and szum-llm-model-default
                              (member szum-llm-model-default ids)
                              szum-llm-model-default)
@@ -173,8 +172,8 @@ The result is a JSON-ready alist; `szum-llm-complete' serializes it."
        (append
         `(("model" . ,model)
           ("system" . ,system)
-          ("messages" . ((("role" . "user") ("content" . ,text)))))
-        (when max-tokens `(("max_tokens" . ,max-tokens)))
+          ("messages" . ((("role" . "user") ("content" . ,text))))
+          ("max_tokens" . ,(or max-tokens 4096)))
         (when temperature `(("temperature" . ,temperature)))))
       (_ (error "szum-llm: unknown API format %S" format)))))
 
@@ -231,12 +230,16 @@ FORMAT is the wire format the response came in."
     (_ nil)))
 
 (defun szum-llm-strip-fences (text)
-  "Return TEXT without one Markdown code fence wrapping all of it."
+  "Return TEXT without one Markdown fence wrapping all of it.
+
+Uses string operations instead of a regexp over the whole body, which
+overflows the regexp stack on large replies."
   (let ((trimmed (string-trim text)))
-    (if (string-match
-         "\\`\\(`\\{3\\}\\|~\\{3\\}\\)[^\n]*\n\\(\\(?:.\\|\n\\)*\\)\n\\(?:`\\{3\\}\\|~\\{3\\}\\)[ \t]*\\'"
-         trimmed)
-        (match-string 2 trimmed)
+    (if (string-match "\\`\\(```\\|~~~\\)[^\n]*\n" trimmed)
+        (let ((body (substring trimmed (match-end 0))))
+          (if (string-match "\n\\(```\\|~~~\\)[ \t]*\\'" body)
+              (substring body 0 (match-beginning 0))
+            text))
       text)))
 
 (defvar szum-llm-http-function nil
@@ -244,52 +247,144 @@ FORMAT is the wire format the response came in."
 
 When nil, `szum-llm--http-post' is used.  Tests and callers that need a
 different transport set this to a function called with URL, HEADERS, BODY,
-an ON-DONE callback taking (STATUS . RESPONSE-BODY) and an ON-ERROR callback
+an ON-DONE callback taking (STATUS RESPONSE-BODY) and an ON-ERROR callback
 taking a message string.")
 
-(defun szum-llm--read-response-body ()
-  "Return the decoded body of the current url response buffer, then kill it."
-  (let ((body (if (boundp 'url-http-end-of-headers)
-                  (progn
-                    (goto-char url-http-end-of-headers)
-                    (buffer-substring-no-properties (point) (point-max)))
-                "")))
-    (when (buffer-live-p (current-buffer))
-      (kill-buffer (current-buffer)))
-    (decode-coding-string body 'utf-8)))
+(defcustom szum-llm-timeout 120
+  "Seconds to wait for a completion response before giving up."
+  :type 'integer
+  :group 'szum-llm)
+
+(defun szum-llm--strip-bom (string)
+  "Return STRING without a leading byte-order mark."
+  (if (and (> (length string) 0) (= (aref string 0) #xFEFF))
+      (substring string 1)
+    string))
+
+(defun szum-llm-stop-reason (format response)
+  "Return the provider stop reason of RESPONSE for wire FORMAT."
+  (pcase format
+    ('openai (alist-get 'finish_reason (car (alist-get 'choices response))))
+    ('anthropic (alist-get 'stop_reason response))
+    (_ nil)))
+
+(defun szum-llm--interpret-response (format status response-body)
+  "Classify a transport reply.
+
+Return (ok . PLIST) carrying :text, :stop, :truncated and :format, or
+\(error . MESSAGE)."
+  (if (and status (>= status 400))
+      (cons 'error (szum-llm-extract-error response-body status))
+    (let* ((body (szum-llm--strip-bom response-body))
+           (json (szum-llm-parse-json body))
+           (answer (szum-llm-extract-text format json)))
+      (cond
+       ((alist-get 'error json)
+        (cons 'error (szum-llm-extract-error body status)))
+       ((or (null answer) (string-empty-p (string-trim answer)))
+        (cons 'error
+              (format "empty response: %s"
+                      (truncate-string-to-width body 300 nil nil "..."))))
+       (t
+        (cons 'ok (list :text answer
+                        :stop (szum-llm-stop-reason format json)
+                        :truncated (szum-llm-truncated-p format json)
+                        :format format)))))))
+
+(defun szum-llm--curl-escape (string)
+  "Escape STRING for a double-quoted curl configuration value."
+  (let ((out ""))
+    (dolist (character (string-to-list string) out)
+      (setq out (concat out
+                        (if (memq character '(?\" ?\\))
+                            (concat "\\" (char-to-string character))
+                          (char-to-string character)))))))
+
+(defun szum-llm--curl-config (url headers body-file response-file)
+  "Return curl configuration text for URL, HEADERS and BODY-FILE."
+  (concat
+   (format "url = \"%s\"\n" (szum-llm--curl-escape url))
+   "request = \"POST\"\n"
+   "silent\n"
+   "show-error\n"
+   (format "max-time = %d\n" szum-llm-timeout)
+   (format "output = \"%s\"\n" (szum-llm--curl-escape response-file))
+   "write-out = \"%{http_code}\"\n"
+   (mapconcat (lambda (header)
+                (format "header = \"%s: %s\"\n"
+                        (szum-llm--curl-escape (car header))
+                        (szum-llm--curl-escape (cdr header))))
+              headers "")
+   (format "data-binary = \"@%s\"\n" (szum-llm--curl-escape body-file))))
 
 (defun szum-llm--http-post (url headers body on-done on-error)
-  "POST BODY to URL with HEADERS, asynchronously.
+  "POST BODY to URL with HEADERS through curl, asynchronously.
 
-ON-DONE receives (STATUS . RESPONSE-BODY); ON-ERROR receives a message."
-  (let ((url-request-method "POST")
-        (url-request-extra-headers headers)
-        (url-request-data body)
-        (url-show-status nil))
-    (condition-case err
-        (url-retrieve
-         url
-         (lambda (status)
-           (let ((failure (plist-get status :error)))
-             (if failure
-                 (progn
-                   (when (buffer-live-p (current-buffer))
-                     (kill-buffer (current-buffer)))
-                   (funcall on-error (format "%s" failure)))
-               (let ((code (or (and (boundp 'url-http-response-status)
-                                    url-http-response-status)
-                               200))
-                     (text (szum-llm--read-response-body)))
-                 (funcall on-done code text)))))
-         nil t)
-      (error
-       (funcall on-error (format "%s" err))))))
+ON-DONE receives (STATUS . RESPONSE-BODY); ON-ERROR receives a message.
+
+curl is used instead of url.el because url.el 27 aborts any request whose
+Authorization header is answered with 401, and never delivers the provider's
+error body to the caller.  curl also gives the request a real timeout."
+  (let ((curl (executable-find "curl")))
+    (unless curl
+      (user-error "szum-llm: the `curl' program is required for HTTP requests"))
+    (let* ((directory (make-temp-file "szum-llm-" t))
+           (config-file (expand-file-name "curl.conf" directory))
+           (body-file (expand-file-name "body" directory))
+           (response-file (expand-file-name "response" directory)))
+      (let ((coding-system-for-write 'binary))
+        (with-temp-file body-file
+          (set-buffer-multibyte nil)
+          (insert body)))
+      (with-temp-file config-file
+        (insert (szum-llm--curl-config url headers body-file response-file)))
+      (set-file-modes body-file #o600)
+      (set-file-modes config-file #o600)
+      (condition-case err
+          (make-process
+           :name "szum-llm"
+           :buffer (generate-new-buffer " *szum-llm curl*")
+           :command (list curl "--config" config-file)
+           :connection-type 'pipe
+           :noquery t
+           :sentinel
+           (lambda (process _event)
+             (when (memq (process-status process) '(exit signal))
+               (let* ((status-text
+                       (with-current-buffer (process-buffer process)
+                         (prog1 (string-trim (buffer-string))
+                           (kill-buffer))))
+                      (code (string-to-number status-text))
+                      (text (if (file-readable-p response-file)
+                                (with-temp-buffer
+                                  (let ((coding-system-for-read 'binary))
+                                    (insert-file-contents response-file))
+                                  (decode-coding-string (buffer-string) 'utf-8))
+                              ""))
+                      (exit (process-exit-status process)))
+                 (ignore-errors (delete-directory directory t))
+                 (if (and (zerop exit) (> code 0))
+                     (funcall on-done code text)
+                   (funcall on-error
+                            (format "curl failed (exit %s%s)%s"
+                                    exit
+                                    (if (> code 0) (format ", HTTP %s" code) "")
+                                    (if (> (length text) 0)
+                                        (format ": %s"
+                                                (truncate-string-to-width
+                                                 text 300 nil nil "..."))
+                                      ""))))))))
+        (error
+         (ignore-errors (delete-directory directory t))
+         (signal (car err) (cdr err)))))))
 
 (defun szum-llm-complete (spec system text on-success on-error)
   "Ask the model described by SPEC to answer SYSTEM plus user TEXT.
 
-ON-SUCCESS is called with the response text; ON-ERROR with a message.  The
-request is asynchronous: neither callback runs before this function returns."
+ON-SUCCESS receives a plist with :text, :stop, :truncated and :format;
+ON-ERROR receives a message string.  Both run after this function returns,
+except when the request cannot be built (a missing or malformed secret) or
+the transport rejects it synchronously."
   (let* ((secret (szum-llm-require-secret (plist-get spec :secret-ref)))
          (format (plist-get spec :format))
          (url (szum-llm-endpoint spec))
@@ -300,26 +395,11 @@ request is asynchronous: neither callback runs before this function returns."
     (funcall (or szum-llm-http-function #'szum-llm--http-post)
              url headers body
              (lambda (status response-body)
-               (cond
-                ((and status (>= status 400))
-                 (funcall on-error (szum-llm-extract-error response-body status)))
-                (t
-                 (condition-case err
-                     (let* ((json (szum-llm-parse-json response-body))
-                            (text (szum-llm-extract-text format json)))
-                       (if (and text (not (string-empty-p (string-trim text))))
-                           (progn
-                             (when (szum-llm-truncated-p format json)
-                               (message
-                                "szum-llm: response was cut off at :max-tokens; it may be incomplete"))
-                             (funcall on-success text))
-                         (funcall on-error
-                                  (format "empty response: %s"
-                                          (truncate-string-to-width
-                                           response-body 300 nil nil "...")))))
-                   (error
-                    (funcall on-error
-                             (format "unreadable response: %s" err)))))))
+               (let ((outcome (szum-llm--interpret-response
+                               format status response-body)))
+                 (if (eq (car outcome) 'ok)
+                     (funcall on-success (cdr outcome))
+                   (funcall on-error (cdr outcome)))))
              on-error)))
 
 (provide 'szum-llm)

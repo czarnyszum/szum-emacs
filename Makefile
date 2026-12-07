@@ -2,7 +2,7 @@
 
 EMACS ?= emacs
 LISP_FILES := $(wildcard lisp/*.el)
-CATALOG ?= ../szum-dsh/resources/kz-pure-models.json
+CATALOG ?= $(or $(SZUM_CATALOG),../szum-dsh/resources/kz-pure-models.json)
 
 .PHONY: all test compile catalog clean
 
