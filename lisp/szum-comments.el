@@ -148,6 +148,15 @@ mangle code, so such results are shown to the user instead of applied."
     (string-remove-suffix "\n" text))
    (t text)))
 
+(defun szum-comments--unfence (text source)
+  "Strip a wrapping Markdown fence from TEXT unless SOURCE is fenced.
+
+A region selected inside a Markdown or Org fenced block starts and ends with
+a fence; stripping there would delete the user's own delimiters."
+  (if (string-match-p "\\`[ \t]*\\(```\\|~~~\\)" source)
+      text
+    (szum-llm-strip-fences text)))
+
 (defun szum-comments--show-result (text reason)
   "Show TEXT in a result buffer because it was not applied, for REASON."
   (let ((buffer (get-buffer-create "*szum-comments result*")))
@@ -192,22 +201,26 @@ not changed in the meantime and the answer is complete."
     (user-error "%s: a request is already running in this buffer" command))
   (when buffer-read-only
     (user-error "%s: buffer is read-only" command))
-  (let ((source (buffer-substring-no-properties beg end)))
+  (when (string-blank-p (buffer-substring-no-properties beg end))
+    (user-error "%s: nothing to rewrite" command))
+  (let* ((start (copy-marker beg))
+         (end (copy-marker end t))
+         (language (szum-comments-language))
+         (model (szum-llm-select-model))
+         (spec (szum-llm-model-spec model))
+         (instructions (szum-comments--read-instructions))
+         ;; Read the span from its markers, and the tick, after the prompts.
+         ;; An edit made while a prompt was open is then either part of the
+         ;; request or invalidates the tick, never silently applied over a
+         ;; span that no longer matches the answer.
+         (source (buffer-substring-no-properties start end))
+         (tick (buffer-chars-modified-tick))
+         (system (szum-comments-system-prompt language))
+         (user (szum-comments-user-message source instructions language))
+         (buffer (current-buffer))
+         (id (1+ szum-comments--request-id)))
     (when (string-blank-p source)
       (user-error "%s: nothing to rewrite" command))
-    (let* ((language (szum-comments-language))
-           (model (szum-llm-select-model))
-           (spec (szum-llm-model-spec model))
-           (instructions (szum-comments--read-instructions))
-           (system (szum-comments-system-prompt language))
-           (user (szum-comments-user-message source instructions language))
-           ;; Snapshot after the prompts: answering them cannot invalidate
-           ;; the tick, and only real edits during the request do.
-           (buffer (current-buffer))
-           (start (copy-marker beg))
-           (end (copy-marker end t))
-           (tick (buffer-chars-modified-tick))
-           (id (1+ szum-comments--request-id)))
       (setq szum-comments--request-id id
             szum-comments--pending t)
       (message "%s: asking %s..." command (plist-get spec :label))
@@ -226,13 +239,13 @@ not changed in the meantime and the answer is complete."
                             command))
                   ((not (szum-comments--acceptable-p result))
                    (szum-comments--show-result
-                    (szum-llm-strip-fences (plist-get result :text))
+                    (szum-comments--unfence (plist-get result :text) source)
                     (if (plist-get result :truncated)
                         "truncated at :max-tokens"
                       (format "stop reason %s" (plist-get result :stop)))))
                   (t
                    (let ((final (szum-comments--normalise-newlines
-                                 (szum-llm-strip-fences (plist-get result :text))
+                                 (szum-comments--unfence (plist-get result :text) source)
                                  source)))
                      (condition-case apply-error
                          (progn
@@ -252,7 +265,7 @@ not changed in the meantime and the answer is complete."
              (message "%s failed: %s" command error-message)))
         (error
          (setq szum-comments--pending nil)
-         (signal (car err) (cdr err)))))))
+         (signal (car err) (cdr err))))))
 
 ;;;###autoload
 (defun szum-comments ()

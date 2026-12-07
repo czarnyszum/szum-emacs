@@ -242,5 +242,10 @@
                        (lambda (_message) nil))
     (should (equal seen (szum-llm-timeout-for text spec)))))
 
+(ert-deftest szum-llm-test-interpret-garbage-body ()
+  (should (eq (car (szum-llm--interpret-response 'anthropic 200 "<html>")) 'error))
+  (should (eq (car (szum-llm--interpret-response 'anthropic 302 "")) 'error))
+  (should (eq (car (szum-llm--interpret-response 'anthropic 204 "")) 'error)))
+
 (provide 'szum-llm-tests)
 ;;; szum-llm-tests.el ends here

@@ -328,24 +328,31 @@ about four characters each, plus an output estimate of 1.5x the input plus
   "Classify a transport reply.
 
 Return (ok . PLIST) carrying :text, :stop, :truncated and :format, or
-\(error . MESSAGE)."
-  (if (and status (>= status 400))
-      (cons 'error (szum-llm-extract-error response-body status))
-    (let* ((body (szum-llm--strip-bom response-body))
-           (json (szum-llm-parse-json body))
-           (answer (szum-llm-extract-text format json)))
-      (cond
-       ((alist-get 'error json)
-        (cons 'error (szum-llm-extract-error body status)))
-       ((or (null answer) (string-empty-p (string-trim answer)))
-        (cons 'error
-              (format "empty response: %s"
-                      (truncate-string-to-width body 300 nil nil "..."))))
-       (t
-        (cons 'ok (list :text answer
-                        :stop (szum-llm-stop-reason format json)
-                        :truncated (szum-llm-truncated-p format json)
-                        :format format)))))))
+\(error . MESSAGE).  A body that is not JSON, an empty body, or a redirect
+becomes an error rather than a signal: this runs inside the process
+sentinel, where a signal would strand the caller's callbacks."
+  (cond
+   ((or (null status) (>= status 300))
+    (cons 'error (szum-llm-extract-error response-body (or status 0))))
+   (t
+    (condition-case err
+        (let* ((body (szum-llm--strip-bom response-body))
+               (json (szum-llm-parse-json body))
+               (answer (szum-llm-extract-text format json)))
+          (cond
+           ((alist-get 'error json)
+            (cons 'error (szum-llm-extract-error body status)))
+           ((or (null answer) (string-empty-p (string-trim answer)))
+            (cons 'error
+                  (format "empty response: %s"
+                          (truncate-string-to-width body 300 nil nil "..."))))
+           (t
+            (cons 'ok (list :text answer
+                            :stop (szum-llm-stop-reason format json)
+                            :truncated (szum-llm-truncated-p format json)
+                            :format format)))))
+      (error
+       (cons 'error (format "unreadable response: %s" err)))))))
 
 (defun szum-llm--curl-escape (string)
   "Escape STRING for a double-quoted curl configuration value."

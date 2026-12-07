@@ -229,5 +229,47 @@ TRANSPORT is the value used for `szum-llm-http-function'."
       (should (equal (szum-comments--read-instructions) "be terse"))
       (should (eq captured 'szum-comments-instructions-history)))))
 
+(ert-deftest szum-comments-test-fenced-source-keeps-fences ()
+  (let ((source "```rust\nfn f() {}\n```\n")
+        (reply "```rust\nfn f() {}\n```\n"))
+    (should (equal (szum-comments--unfence reply source) reply))))
+
+(ert-deftest szum-comments-test-plain-source-loses-fences ()
+  (should (equal (szum-comments--unfence "```rust\nfn f() {}\n```"
+                                         "fn f() {}\n")
+                 "fn f() {}")))
+
+(ert-deftest szum-comments-test-garbage-body-clears-pending ()
+  (with-temp-buffer
+    (insert "// old\nfn f() {}\n")
+    (setq major-mode 'rust-mode)
+    (szum-comments-tests--with-stubs
+     (lambda (_url _headers _body on-success _on-error)
+       (funcall on-success 200 "<html>nope</html>"))
+     (szum-comments)
+     (should-not szum-comments--pending)
+     (should (equal (buffer-string) "// old\nfn f() {}\n")))))
+
+(ert-deftest szum-comments-test-edit-during-prompt-is-sent ()
+  (with-temp-buffer
+    (insert "// old\nfn f() {}\n")
+    (setq major-mode 'rust-mode)
+    (let (sent)
+      (let ((szum-llm-http-function
+             (lambda (_url _headers body _ok _err)
+               (setq sent (decode-coding-string body 'utf-8)))))
+        (cl-letf (((symbol-function 'szum-llm-select-model)
+                   (lambda (&optional _prompt) "deepseek"))
+                  ((symbol-function 'szum-comments--read-instructions)
+                   (lambda ()
+                     (goto-char (point-min))
+                     (forward-line 1)
+                     (insert "// added\n")
+                     nil))
+                  ((symbol-function 'szum-llm-require-secret)
+                   (lambda (_name) "test-key")))
+          (szum-comments)))
+      (should (string-match-p "// added" sent)))))
+
 (provide 'szum-comments-tests)
 ;;; szum-comments-tests.el ends here
