@@ -65,47 +65,66 @@ Point `szum-llm-credentials-file` somewhere else if your keys live elsewhere.
 
 ## Models
 
-`szum-llm-models` is the single registry. Each entry is an id plus a plist:
+`szum-llm-providers` maps provider ids to wire format, base URL, path and the
+secret that authenticates them:
+
+| Provider | Wire format | Base URL | Secret |
+| --- | --- | --- | --- |
+| `deepseek-official` | Anthropic Messages | `https://api.deepseek.com/anthropic` | `DEEPSEEK_API_KEY` |
+| `routerai-anthropic` | Anthropic Messages | `https://routerai.ru/api` | `ROUTERAI_API_KEY` |
+| `routerai-openai` | OpenAI Chat Completions | `https://routerai.ru/api/v1` | `ROUTERAI_API_KEY` |
+| `moonshotai` | OpenAI Chat Completions | `https://api.moonshot.ai/v1` | `KIMI_K3` |
+
+`szum-llm-models` is the registry of selectable models. An entry names a
+provider and carries the wire model id, token budget and label; the provider
+supplies format, endpoint and credentials:
 
 ```elisp
-(setq szum-llm-models
-      '(("deepseek"
-         :label "DeepSeek V4 Pro (deepseek-official)"
-         :format anthropic
-         :base-url "https://api.deepseek.com/anthropic"
-         :path "/v1/messages"
-         :model "deepseek-v4-pro"
-         :secret-ref "DEEPSEEK_API_KEY"
-         :max-tokens 16384
-         :temperature 0.2)
-        ("qwen4-max"
-         :label "Qwen4 Max (RouterAI)"
-         :format openai
-         :base-url "https://routerai.ru/api/v1"
-         :path "/chat/completions"
-         :model "qwen/qwen4-max"
-         :secret-ref "ROUTERAI_API_KEY"
-         :max-tokens 16384
-         :temperature 0.2)))
+("opus"
+ :label "Opus — anthropic/claude-opus-5.5"
+ :provider "routerai-anthropic"
+ :model "anthropic/claude-opus-5.5"
+ :max-tokens 32768
+ :context-window 1000000)
 ```
 
-Shipping entries:
+Seventeen models ship out of the box:
 
-| Id | Provider | Wire format | Endpoint | Model |
-| --- | --- | --- | --- | --- |
-| `deepseek` | deepseek-official | Anthropic Messages | `https://api.deepseek.com/anthropic/v1/messages` | `deepseek-v4-pro` |
-| `qwen4-max` | RouterAI | OpenAI Chat Completions | `https://routerai.ru/api/v1/chat/completions` | `qwen/qwen4-max` |
+| Provider | Selection ids |
+| --- | --- |
+| `deepseek-official` | `deepseek` |
+| `routerai-anthropic` | `opus`, `fable`, `sonnet-5.5` |
+| `routerai-openai` | `astra`, `astra-pro`, `sol`, `sol-pro`, `qwen4-max`, `glm`, `glm-5.4`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.8-flash`, `grok-4.7` |
+| `moonshotai` | `kimi-k3`, `kimi-k3.1-pro` |
 
-Both commands prompt through `szum-llm-select-model`, so adding an entry makes
-it available to every plugin at once. That is the extension point for the
-future model list: no plugin code changes.
+The 16 RouterAI and Moonshot rows are generated from the shared catalog in
+[szum-dsh](https://github.com/czarnyszum/szum-dsh)
+(`resources/kz-pure-models.json`), so ids, protocols, providers, context
+windows and output ceilings match what the DSH plugins route to. The generated
+file's header records the source document, commit and capture date.
 
-Switching `deepseek` to the cheaper `deepseek-flash` is a one-line `:model`
-change.
+Regenerate after that catalog changes:
 
-`:format` accepts `openai` or `anthropic`. Supporting another wire format
-means one new `pcase` arm in `szum-llm-build-payload`,
-`szum-llm-build-headers` and `szum-llm-extract-text`.
+```sh
+make catalog
+# or
+SZUM_CATALOG=/path/to/kz-pure-models.json make catalog
+```
+
+`lisp/szum-llm-catalog.el` is committed, so the package needs no szum-dsh
+checkout at runtime.
+
+Both commands prompt through `szum-llm-select-model`, so a model or provider
+added here appears in every plugin at once — no plugin code changes.
+
+Wire ids follow the provider: RouterAI takes the catalog id
+(`qwen/qwen4-max`), Moonshot takes the bare Kimi id (`kimi-k3`). The generator
+applies that mapping and keeps `qwen4-max` as a stable selection id.
+
+`:format` accepts `openai` or `anthropic`. A new wire format needs one new
+`pcase` arm in `szum-llm-build-payload`, `szum-llm-build-headers` and
+`szum-llm-extract-text`; a new provider is one entry in
+`szum-llm-providers`.
 
 ## Usage
 

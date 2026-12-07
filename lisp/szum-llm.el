@@ -24,39 +24,67 @@
 (require 'url-http)
 (require 'subr-x)
 (require 'szum-llm-credentials)
+(require 'szum-llm-catalog)
 
-(defcustom szum-llm-models
-  '(("deepseek"
-     :label "DeepSeek V4 Pro (deepseek-official)"
+(defcustom szum-llm-providers
+  '(("deepseek-official"
      :format anthropic
      :base-url "https://api.deepseek.com/anthropic"
      :path "/v1/messages"
-     :model "deepseek-v4-pro"
-     :secret-ref "DEEPSEEK_API_KEY"
-     :max-tokens 16384
-     :temperature 0.2)
-    ("qwen4-max"
-     :label "Qwen4 Max (RouterAI)"
+     :secret-ref "DEEPSEEK_API_KEY")
+    ("routerai-anthropic"
+     :format anthropic
+     :base-url "https://routerai.ru/api"
+     :path "/v1/messages"
+     :secret-ref "ROUTERAI_API_KEY")
+    ("routerai-openai"
      :format openai
      :base-url "https://routerai.ru/api/v1"
      :path "/chat/completions"
-     :model "qwen/qwen4-max"
-     :secret-ref "ROUTERAI_API_KEY"
-     :max-tokens 16384
-     :temperature 0.2))
+     :secret-ref "ROUTERAI_API_KEY")
+    ("moonshotai"
+     :format openai
+     :base-url "https://api.moonshot.ai/v1"
+     :path "/chat/completions"
+     :secret-ref "KIMI_K3"))
+  "API providers.
+
+Each entry is (ID . PLIST), where PLIST holds:
+
+  :format      wire format, either `openai' or `anthropic'
+  :base-url    API root, without a trailing slash
+  :path        path appended to :base-url for the completion request
+  :secret-ref  secret name resolved by `szum-llm-require-secret'
+
+Models name a provider; `szum-llm-model-spec' merges the two."
+  :type '(alist :key-type string
+                :value-type (plist :key-type symbol :value-type sexp))
+  :group 'szum-llm)
+
+(defcustom szum-llm-models
+  (append
+   '(("deepseek"
+      :label "DeepSeek V4 Pro (official)"
+      :provider "deepseek-official"
+      :model "deepseek-v4-pro"
+      :max-tokens 16384
+      :temperature 0.2))
+   szum-llm-catalog)
   "Models offered to plugins.
 
 Each entry is (ID . PLIST).  ID is the short name shown to users; PLIST
 fields are:
 
-  :label       human-readable name shown in the prompt
-  :format      wire format, either `openai' or `anthropic'
-  :base-url    API root, without a trailing slash
-  :path        path appended to :base-url for the completion request
-  :model       model id sent to the provider
-  :secret-ref  secret name resolved by `szum-llm-require-secret'
-  :max-tokens  response token budget
-  :temperature sampling temperature (omit for providers that refuse it)"
+  :label          human-readable name shown in the prompt
+  :provider       id of a `szum-llm-providers' entry, which supplies
+                  :format, :base-url, :path and :secret-ref
+  :model          model id sent to the provider
+  :max-tokens     response token budget
+  :temperature    sampling temperature (omit for providers that refuse it)
+  :context-window informational, from the shared catalog
+
+`szum-llm-catalog' is generated from the szum-dsh model catalog by
+`make catalog'; add local models here or in your init instead."
   :type '(alist :key-type string
                 :value-type (plist :key-type symbol :value-type sexp))
   :group 'szum-llm)
@@ -72,10 +100,20 @@ Nil means the first entry of `szum-llm-models'."
   (mapcar #'car szum-llm-models))
 
 (defun szum-llm-model-spec (id)
-  "Return the property list describing model ID."
-  (or (cdr (assoc id szum-llm-models))
-      (user-error "szum-llm: unknown model %s (available: %s)"
-                  id (string-join (szum-llm-model-ids) ", "))))
+  "Return the resolved spec of model ID.
+
+The model entry is merged with the `szum-llm-providers' entry it names, so
+the result carries :format, :base-url, :path and :secret-ref alongside
+:label, :model, :max-tokens and :temperature."
+  (let* ((entry (or (cdr (assoc id szum-llm-models))
+                    (user-error "szum-llm: unknown model %s (available: %s)"
+                                id (string-join (szum-llm-model-ids) ", "))))
+         (provider-id (plist-get entry :provider))
+         (provider (or (cdr (assoc provider-id szum-llm-providers))
+                       (user-error
+                        "szum-llm: model %s names unknown provider %s"
+                        id provider-id))))
+    (append entry provider)))
 
 (defun szum-llm-select-model (&optional prompt)
   "Prompt for a model and return its id.

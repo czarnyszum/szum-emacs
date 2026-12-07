@@ -145,5 +145,29 @@
                'anthropic
                (szum-llm-parse-json "{\"stop_reason\":\"end_turn\",\"content\":[]}"))))
 
+(ert-deftest szum-llm-test-catalog-size ()
+  (should (= 16 (length szum-llm-catalog))))
+
+(ert-deftest szum-llm-test-every-model-resolves ()
+  (dolist (id (szum-llm-model-ids))
+    (let ((spec (szum-llm-model-spec id)))
+      (should (memq (plist-get spec :format) '(openai anthropic)))
+      (should (string-prefix-p "https://" (plist-get spec :base-url)))
+      (should (string-prefix-p "/" (plist-get spec :path)))
+      (should (stringp (plist-get spec :secret-ref)))
+      (should (stringp (plist-get spec :model)))
+      (should (integerp (plist-get spec :max-tokens))))))
+
+(ert-deftest szum-llm-test-routerai-anthropic-endpoint ()
+  (should (equal (szum-llm-endpoint (szum-llm-model-spec "opus"))
+                 "https://routerai.ru/api/v1/messages")))
+
+(ert-deftest szum-llm-test-moonshot-bare-id ()
+  (let ((spec (szum-llm-model-spec "kimi-k3")))
+    (should (equal (plist-get spec :provider) "moonshotai"))
+    (should (equal (plist-get spec :model) "kimi-k3"))
+    (should (equal (szum-llm-endpoint spec)
+                   "https://api.moonshot.ai/v1/chat/completions"))))
+
 (provide 'szum-llm-tests)
 ;;; szum-llm-tests.el ends here

@@ -2,8 +2,9 @@
 
 EMACS ?= emacs
 LISP_FILES := $(wildcard lisp/*.el)
+CATALOG ?= ../szum-dsh/resources/kz-pure-models.json
 
-.PHONY: all test compile clean
+.PHONY: all test compile catalog clean
 
 all: compile test
 
@@ -14,6 +15,10 @@ compile:
 ## Run the ERT suite.  No network access is needed.
 test:
 	$(EMACS) -Q --batch -L lisp -l test/run-tests.el
+
+## Regenerate lisp/szum-llm-catalog.el from the shared szum-dsh catalog.
+catalog:
+	SZUM_CATALOG=$(CATALOG) $(EMACS) -Q --batch -l scripts/generate-catalog.el
 
 clean:
 	rm -f lisp/*.elc test/*.elc
