@@ -8,6 +8,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'json)
 (require 'szum-llm)
 (require 'szum-llm-credentials)
@@ -196,6 +197,25 @@
                   'openai 200 "{\"error\":{\"message\":\"nope\"}}")))
     (should (eq (car outcome) 'error))
     (should (string-match-p "nope" (cdr outcome)))))
+
+(ert-deftest szum-llm-test-model-history-records-choice ()
+  (let ((szum-llm-model-history nil)
+        (szum-llm--model-label-history nil))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) "Opus — anthropic/claude-opus-5.5")))
+      (should (equal (szum-llm-select-model) "opus")))
+    (should (equal szum-llm-model-history '("opus")))))
+
+(ert-deftest szum-llm-test-model-history-sets-default ()
+  (let ((szum-llm-model-history '("opus"))
+        (szum-llm--model-label-history nil)
+        (default nil))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt _choices &rest args)
+                 (setq default (nth 4 args))
+                 "Opus — anthropic/claude-opus-5.5")))
+      (szum-llm-select-model))
+    (should (equal default "Opus — anthropic/claude-opus-5.5"))))
 
 (provide 'szum-llm-tests)
 ;;; szum-llm-tests.el ends here

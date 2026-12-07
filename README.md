@@ -139,8 +139,12 @@ applies that mapping and keeps `qwen4-max` as a stable selection id.
 Both prompt for:
 
 1. **Model** — completion over `szum-llm-models`, defaulting to
-   `szum-llm-model-default` (or the first entry).
+   `szum-llm-model-default`, else the model used last time, else the first
+   entry.
 2. **Additional instructions** — optional free-form text, `RET` to skip.
+
+Both prompts keep history: `M-p` recalls earlier instructions and earlier
+model choices, and the model picked last time is offered as the default.
 
 The request runs asynchronously, so Emacs stays usable. When the answer
 arrives the source span is replaced in place; a single `undo` restores the
@@ -194,7 +198,7 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `szum-llm-models` | 17 entries | Model registry |
-| `szum-llm-model-default` | `nil` | Default choice in the model prompt |
+| `szum-llm-model-default` | `nil` | Pinned default; nil uses the most recent model |
 | `szum-llm-credentials-file` | `~/.dsh/.credentials.yaml` | Secret store |
 | `szum-llm-timeout` | `120` | Seconds before a request is abandoned |
 | `szum-comments-constitution` | see `lisp/szum-comments.el` | System prompt |

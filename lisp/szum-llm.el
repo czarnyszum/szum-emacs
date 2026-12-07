@@ -20,6 +20,7 @@
 ;;; Code:
 
 (require 'json)
+(require 'seq)
 (require 'subr-x)
 (require 'szum-llm-credentials)
 (require 'szum-llm-catalog)
@@ -89,9 +90,19 @@ fields are:
 
 (defcustom szum-llm-model-default nil
   "Model id offered as the default in `szum-llm-select-model'.
-Nil means the first entry of `szum-llm-models'."
-  :type '(choice (const :tag "First model" nil) string)
+Nil means the most recently used model, or the first entry of
+`szum-llm-models'."
+  :type '(choice (const :tag "Most recent" nil) string)
   :group 'szum-llm)
+
+(defvar szum-llm-model-history nil
+  "Model ids chosen most recently first.
+
+`szum-llm-select-model' offers the first of these as the default, so a
+repeated command keeps the model the user picked last time.")
+
+(defvar szum-llm--model-label-history nil
+  "Completion history of model labels, for \\[previous-history-element].")
 
 (defun szum-llm-model-ids ()
   "Return the ids of the models in `szum-llm-models'."
@@ -127,14 +138,23 @@ This is the one entry point plugins use for model selection, so that growing
                        (let ((entry (cdr (assoc id szum-llm-models))))
                          (cons (or (plist-get entry :label) id) id)))
                      ids))
+           (recent (seq-find (lambda (id) (member id ids))
+                             szum-llm-model-history))
            (default (or (and szum-llm-model-default
                              (member szum-llm-model-default ids)
                              szum-llm-model-default)
+                        recent
                         (car ids)))
-           (default-label (car (rassoc default choices))))
-      (cdr (assoc (completing-read (or prompt "Model: ")
-                                   choices nil t nil nil default-label)
-                  choices)))))
+           (default-label (car (rassoc default choices)))
+           (chosen (cdr (assoc (completing-read (or prompt "Model: ")
+                                                choices nil t nil
+                                                'szum-llm--model-label-history
+                                                default-label)
+                               choices))))
+      (setq szum-llm-model-history
+            (cons chosen
+                  (delete chosen (copy-sequence szum-llm-model-history))))
+      chosen)))
 
 (defun szum-llm-endpoint (spec)
   "Return the completion URL described by SPEC."

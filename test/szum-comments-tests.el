@@ -220,5 +220,14 @@ TRANSPORT is the value used for `szum-llm-http-function'."
                  "// new\nfn f() {}\n" "end_turn"))
        (should (equal (buffer-string) "// old\nfn f() {}\n"))))))
 
+(ert-deftest szum-comments-test-instructions-history ()
+  (let ((captured nil))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt &optional _initial history &rest _)
+                 (setq captured history)
+                 "  be terse  ")))
+      (should (equal (szum-comments--read-instructions) "be terse"))
+      (should (eq captured 'szum-comments-instructions-history)))))
+
 (provide 'szum-comments-tests)
 ;;; szum-comments-tests.el ends here

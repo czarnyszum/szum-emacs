@@ -104,9 +104,17 @@ The major mode decides; the file extension is the fallback."
      (format "Language: %s\n\nRewrite the comments in the following source.\n\n%s"
              language-name source))))
 
+(defvar szum-comments-instructions-history nil
+  "Previous additional-instruction strings.
+
+`M-p' in the prompt recalls them.")
+
 (defun szum-comments--read-instructions ()
-  "Read optional free-form instructions; return nil when left blank."
-  (let ((text (read-string "Additional instructions (RET for none): ")))
+  "Read optional free-form instructions; return nil when left blank.
+
+Non-empty input is recorded in `szum-comments-instructions-history'."
+  (let ((text (read-string "Additional instructions (RET for none): "
+                           nil 'szum-comments-instructions-history)))
     (and text
          (not (string-empty-p (string-trim text)))
          (string-trim text))))
