@@ -186,13 +186,43 @@ Both prompts keep history: `M-p` recalls earlier instructions and earlier
 model choices, and the model picked last time is offered as the default.
 
 The request runs asynchronously, so Emacs stays usable. When the answer
-arrives the source span is replaced in place; a single `undo` restores the
+arrives the comments are replaced in place; a single `undo` restores the
 previous text.
+
+### How a rewrite is performed
+
+Both commands scan the span with the major mode's comment syntax and send
+only the comments, never the whole file. Each comment becomes a numbered
+record with up to two lines of following code as context:
+
+```
+@1
+// adds two numbers
+--
+fn add(a: i32, b: i32) -> i32 {
+==
+```
+
+The model answers with one block per id: the same `@N` line, the rewritten
+comment, then `--`. The client parses the reply line by line, checks that
+every block still starts with a comment delimiter, and splices each comment
+back into its own span. A comment whose id is missing from the reply is left
+byte-identical. Because only comment spans are written, this path cannot
+change code.
+
+Comments matching `szum-comments-protected-comment-regexps` — shebangs,
+Emacs modelines, SPDX and copyright notices, pragmas, lint directives — are
+neither sent nor changed. A span with no unprotected comments makes no
+request at all. A mode without comment syntax falls back to the original
+whole-span request, which uses `szum-comments-constitution`.
 
 ## What the model is asked to do
 
-The system prompt (`szum-comments-constitution`) turns the model into a
-technical editor whose only job is the comments:
+The comment-extraction path uses `szum-comments-comment-constitution`: a
+numbered-record editor with the same rules (fix grammar, extend, keep the
+delimiters, never merge or renumber). The whole-span fallback uses
+`szum-comments-constitution`, which turns the model into a technical editor
+whose only job is the comments:
 
 - fix grammar, spelling and punctuation;
 - extend each comment with the explanation a reader needs — intent,
@@ -201,7 +231,8 @@ technical editor whose only job is the comments:
 - leave code, indentation and comment delimiters untouched;
 - return the source only, with no Markdown fences and no commentary.
 
-The per-language convention is appended to the constitution.
+The per-language convention is appended to the fallback constitution; the
+comment-extraction prompt carries its own Rust and Haskell rules.
 
 ## Language conventions
 
@@ -216,9 +247,12 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 
 ## Safety
 
-- The response replaces the requested span only if the buffer's modification
-  tick is unchanged since the request; otherwise the result is discarded with
-  a message.
+- The response is applied only if the buffer's modification tick is
+  unchanged since the request; otherwise the result is discarded with a
+  message.
+- In the comment-extraction path only matched comment spans are written, so
+  code cannot change. A reply block that does not look like a comment is
+  rejected and the whole reply is shown instead of being applied.
 - A second request in the same buffer is refused while one is in flight.
 - Read-only buffers and blank spans are rejected before any network call.
 - A non-2xx response leaves the buffer untouched and reports the provider's
@@ -227,8 +261,10 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
   normal completion (an OpenAI `content_filter`, an Anthropic `refusal`), is
   shown in `*szum-comments result*` and never applied, so a partial answer
   cannot truncate the buffer.
-- The replacement is atomic and uses `replace-buffer-contents`, so point,
-  markers and overlays survive and undo records a small change.
+- The replacement is atomic: the whole-span fallback uses
+  `replace-buffer-contents`, and comment splicing applies every edit inside
+  one change group, so point, markers and overlays survive and undo restores
+  the previous text in one step.
 - `M-x szum-comments-cancel` abandons the request in the current buffer; if
   the answer still arrives it is ignored.
 
@@ -242,7 +278,9 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 | `szum-llm-timeout` | `60` | Floor for the computed deadline, in seconds |
 | `szum-llm-timeout-per-ktoken` | `20` | Seconds added per 1000 estimated tokens |
 | `szum-llm-timeout-max` | `1800` | Ceiling for the computed deadline |
-| `szum-comments-constitution` | see `lisp/szum-comments.el` | System prompt |
+| `szum-comments-constitution` | see `lisp/szum-comments.el` | Whole-span fallback system prompt |
+| `szum-comments-comment-constitution` | see `lisp/szum-comments.el` | Comment-extraction system prompt |
+| `szum-comments-protected-comment-regexps` | shebangs, modelines, SPDX, pragmas, lint directives | Comments never sent or changed |
 | `szum-llm-http-function` | `nil` | Transport override, used by the tests |
 
 ## Tests
@@ -254,19 +292,21 @@ make compile   # byte-compile, warnings visible
 
 The suite covers payloads and headers for both wire formats, response
 extraction, error reporting, truncation detection, Markdown-fence stripping,
-secret resolution, language detection and the full request/replace cycle
-with a stubbed transport.
+secret resolution, language detection, comment scanning and parsing, and
+both request/replace paths with a stubbed transport.
 
 ## Limitations
 
 - No streaming: the answer arrives in one piece after the request completes.
 - The deadline grows with the request: `szum-llm-timeout` seconds as a floor,
   plus `szum-llm-timeout-per-ktoken` per 1000 tokens of estimated work, capped
-  at `szum-llm-timeout-max`.  A 1 KB buffer gets about 90 s, a 40 KB buffer
-  about 580 s.
+  at `szum-llm-timeout-max`.  A 1 KB whole-span request gets about 90 s, a
+  40 KB one about 580 s; the comment-extraction path is far smaller.
 - One turn only — no conversation history between invocations.
-- The whole buffer is sent on `szum-comments`; very large files can exceed a
-  model's context window.
+- The normal path sends comments plus two lines of context each, not the
+  whole file. A mode without comment syntax falls back to sending the whole
+  span, so very large files in such modes can exceed a model's context
+  window.
 - No side-by-side diff preview; undo is the review mechanism.
 - Only text responses are read; tool calls and images are ignored.
 

@@ -35,6 +35,32 @@ TRANSPORT is the value used for `szum-llm-http-function'."
              (szum-llm-http-function ,transport))
      ,@body))
 
+(defun szum-comments-tests--rust-comments ()
+  "Give the current buffer Rust-style `//' comment syntax."
+  (set-syntax-table (make-syntax-table))
+  (modify-syntax-entry ?/ ". 124b")
+  (modify-syntax-entry ?\n "> b")
+  (setq-local major-mode 'rust-mode)
+  (setq-local comment-start "//")
+  (setq-local comment-end "")
+  (comment-normalize-vars))
+
+(defun szum-comments-tests--hash-comments ()
+  "Give the current buffer `#' line comments, as a shell would."
+  (set-syntax-table (make-syntax-table))
+  (modify-syntax-entry ?# "<")
+  (modify-syntax-entry ?\n ">")
+  (setq-local major-mode 'sh-mode)
+  (setq-local comment-start "#")
+  (setq-local comment-end "")
+  (comment-normalize-vars))
+
+(defun szum-comments-tests--request-user-message (body)
+  "Return the user message carried by the JSON transport BODY."
+  (let* ((request (szum-llm-parse-json (decode-coding-string body 'utf-8)))
+         (messages (alist-get 'messages request)))
+    (alist-get 'content (car messages))))
+
 ;;; Language detection
 
 (ert-deftest szum-comments-test-language-rust-modes ()
@@ -270,6 +296,281 @@ TRANSPORT is the value used for `szum-llm-http-function'."
                    (lambda (_name) "test-key")))
           (szum-comments)))
       (should (string-match-p "// added" sent)))))
+
+;;; Comment extraction path
+
+(ert-deftest szum-comments-test-scan-comments ()
+  (with-temp-buffer
+    (insert "let url = \"http://example\"; // first\nfn f() {} // second\n")
+    (szum-comments-tests--rust-comments)
+    (let ((comments (szum-comments--scan-comments (point-min) (point-max))))
+      (should (= 2 (length comments)))
+      (should (equal (mapcar (lambda (comment) (plist-get comment :text))
+                             comments)
+                     '("// first" "// second")))
+      (should (equal (mapcar (lambda (comment) (plist-get comment :open))
+                             comments)
+                     '("//" "//")))
+      (dolist (comment comments)
+        (should (equal (buffer-substring-no-properties
+                        (plist-get comment :start) (plist-get comment :end))
+                       (plist-get comment :text))))
+      (should (= (plist-get (nth 0 comments) :start)
+                 (save-excursion
+                   (goto-char (point-min))
+                   (search-forward "// first")
+                   (match-beginning 0)))))))
+
+(ert-deftest szum-comments-test-protected-comment-patterns ()
+  (dolist (text '("#! /bin/sh"
+                  "// -*- mode: rust -*-"
+                  "// SPDX-License-Identifier: MIT"
+                  "// spdx-license-identifier: mit"
+                  "// Copyright 2020 Someone"
+                  "#pragma once"
+                  "x = 1  # noqa: E501"
+                  "// eslint-disable-next-line"
+                  "<!-- prettier-ignore -->"
+                  "// @ts-ignore"
+                  "//go:generate stringer"
+                  ";;; Code:"
+                  ";; Package-Requires: ((emacs \"27.1\"))"))
+    (should (szum-comments--protected-comment-p text)))
+  (should-not (szum-comments--protected-comment-p "// Adds two numbers.")))
+
+(ert-deftest szum-comments-test-protected-comments-not-sent ()
+  (with-temp-buffer
+    (insert "#!/usr/bin/env python\n# SPDX-License-Identifier: MIT\n# Adds two numbers.\ndef add(a, b):\n    return a + b\n")
+    (szum-comments-tests--hash-comments)
+    (let (sent)
+      (szum-comments-tests--with-stubs
+       (lambda (_url _headers body on-success _on-error)
+         (setq sent (szum-comments-tests--request-user-message body))
+         (funcall on-success
+                  200
+                  (szum-comments-tests--anthropic-body
+                   "@1\n# Adds two numbers and returns their sum.\n--\n")))
+       (szum-comments)
+       (should sent)
+       (should (string-match-p "Adds two numbers" sent))
+       (should-not (string-match-p "SPDX" sent))
+       (should-not (string-match-p "#!" sent))
+       (should (equal (buffer-string)
+                      (concat "#!/usr/bin/env python\n"
+                              "# SPDX-License-Identifier: MIT\n"
+                              "# Adds two numbers and returns their sum.\n"
+                              "def add(a, b):\n"
+                              "    return a + b\n")))))))
+
+(ert-deftest szum-comments-test-all-protected-no-request ()
+  (with-temp-buffer
+    (insert "# SPDX-License-Identifier: MIT\n# Copyright 2020 Someone\n")
+    (szum-comments-tests--hash-comments)
+    (let ((requested nil))
+      (szum-comments-tests--with-stubs
+       (lambda (&rest _) (setq requested t))
+       (cl-letf (((symbol-function 'message) (lambda (&rest _) nil)))
+         (szum-comments)
+         (should-not requested)
+         (should-not szum-comments--pending)
+         (should (equal (buffer-string)
+                        (concat "# SPDX-License-Identifier: MIT\n"
+                                "# Copyright 2020 Someone\n"))))))))
+
+(ert-deftest szum-comments-test-request-framing ()
+  (with-temp-buffer
+    (insert "// first\nfn a() {}\n\n// second\nfn b() {}\n")
+    (szum-comments-tests--rust-comments)
+    (let (sent)
+      (szum-comments-tests--with-stubs
+       (lambda (_url _headers body _on-success _on-error)
+         (setq sent (szum-comments-tests--request-user-message body)))
+       (szum-comments))
+      (should (string-match-p "\\`@1\n// first\n--\n" sent))
+      (should (string-match-p "\n==\n" sent))
+      (should (string-match-p "\n@2\n// second\n--\n" sent))
+      (should (string-match-p "fn a() {}" sent)))))
+
+(ert-deftest szum-comments-test-comment-reply-splices-both ()
+  (with-temp-buffer
+    (insert (concat "// adds two numbers\n"
+                    "fn add(a: i32, b: i32) -> i32 {\n"
+                    "    a + b\n"
+                    "}\n"
+                    "\n"
+                    "// says hi\n"
+                    "fn hi() {\n"
+                    "    println!(\"hi\");\n"
+                    "}\n"))
+    (szum-comments-tests--rust-comments)
+    (szum-comments-tests--with-stubs
+     (szum-comments-tests--stub-transport
+      "@1\n/// Adds two numbers.\n--\n@2\n// Prints a greeting.\n--\n")
+     (szum-comments)
+     (should (equal (buffer-string)
+                    (concat "/// Adds two numbers.\n"
+                            "fn add(a: i32, b: i32) -> i32 {\n"
+                            "    a + b\n"
+                            "}\n"
+                            "\n"
+                            "// Prints a greeting.\n"
+                            "fn hi() {\n"
+                            "    println!(\"hi\");\n"
+                            "}\n")))
+     (should-not szum-comments--pending))))
+
+(ert-deftest szum-comments-test-comment-reply-missing-id-untouched ()
+  (with-temp-buffer
+    (insert "// first\nfn a() {}\n\n// second\nfn b() {}\n")
+    (szum-comments-tests--rust-comments)
+    (szum-comments-tests--with-stubs
+     (szum-comments-tests--stub-transport "@1\n// First, rewritten.\n--\n")
+     (szum-comments)
+     (should (equal (buffer-string)
+                    "// First, rewritten.\nfn a() {}\n\n// second\nfn b() {}\n")))))
+
+(ert-deftest szum-comments-test-comment-reply-must-be-comment ()
+  (with-temp-buffer
+    (insert "// old\nfn f() {}\n")
+    (szum-comments-tests--rust-comments)
+    (szum-comments-tests--with-stubs
+     (szum-comments-tests--stub-transport "@1\nI cannot help with that.\n--\n")
+     (szum-comments)
+     (should (equal (buffer-string) "// old\nfn f() {}\n"))
+     (let ((result (get-buffer "*szum-comments result*")))
+       (should result)
+       (should (with-current-buffer result
+                 (string-match-p "I cannot help" (buffer-string))))))))
+
+(ert-deftest szum-comments-test-no-comment-syntax-falls-back ()
+  (with-temp-buffer
+    (insert "fn main() {}\n")
+    (let (sent)
+      (szum-comments-tests--with-stubs
+       (lambda (_url _headers body on-success _on-error)
+         (setq sent (szum-comments-tests--request-user-message body))
+         (funcall on-success
+                  200
+                  (szum-comments-tests--anthropic-body
+                   "fn main() {}\n// entry point\n")))
+       (szum-comments)
+       (should sent)
+       (should (string-match-p "fn main() {}" sent))
+       (should-not (string-match-p "@1" sent))
+       (should (equal (buffer-string) "fn main() {}\n// entry point\n"))))))
+
+(ert-deftest szum-comments-test-no-comments-no-request ()
+  (with-temp-buffer
+    (insert "fn f() {}\n")
+    (szum-comments-tests--rust-comments)
+    (let ((requested nil)
+          last-message)
+      (szum-comments-tests--with-stubs
+       (lambda (&rest _) (setq requested t))
+       (cl-letf (((symbol-function 'message)
+                  (lambda (format-string &rest args)
+                    (setq last-message (apply #'format format-string args)))))
+         (szum-comments)
+         (should-not requested)
+         (should-not szum-comments--pending)
+         (should (string-match-p "no comments found" last-message)))))))
+
+(ert-deftest szum-comments-test-region-uses-comment-path ()
+  (with-temp-buffer
+    (insert "// first\nfn a() {}\n\n// second\nfn b() {}\n")
+    (szum-comments-tests--rust-comments)
+    (let ((beg (save-excursion
+                 (goto-char (point-min))
+                 (search-forward "// second")
+                 (match-beginning 0)))
+          (end (point-max))
+          sent)
+      (szum-comments-tests--with-stubs
+       (lambda (_url _headers body on-success _on-error)
+         (setq sent (szum-comments-tests--request-user-message body))
+         (funcall on-success
+                  200
+                  (szum-comments-tests--anthropic-body
+                   "@1\n// Second, documented.\n--\n")))
+       (szum-comments-region beg end)
+       (should (string-match-p "\\`@1\n// second" sent))
+       (should-not (string-match-p "// first" sent))
+       (should (equal (buffer-string)
+                      (concat "// first\n"
+                              "fn a() {}\n"
+                              "\n"
+                              "// Second, documented.\n"
+                              "fn b() {}\n")))))))
+
+(ert-deftest szum-comments-test-comment-reply-truncated-not-applied ()
+  (with-temp-buffer
+    (insert "// old\nfn f() {}\n")
+    (szum-comments-tests--rust-comments)
+    (szum-comments-tests--with-stubs
+     (lambda (_url _headers _body on-success _on-error)
+       (funcall on-success 200
+                (szum-comments-tests--body-with-stop
+                 "@1\n// new\n--\n" "max_tokens")))
+     (szum-comments)
+     (should (equal (buffer-string) "// old\nfn f() {}\n"))
+     (should-not szum-comments--pending))))
+
+(ert-deftest szum-comments-test-haskell-haddock-open ()
+  (with-temp-buffer
+    (insert "-- | Documents the value.\n")
+    (set-syntax-table (make-syntax-table))
+    (modify-syntax-entry ?- ". 124b")
+    (modify-syntax-entry ?\n "> b")
+    (setq-local major-mode 'haskell-mode)
+    (setq-local comment-start "--")
+    (setq-local comment-end "")
+    (comment-normalize-vars)
+    (let ((comment (car (szum-comments--scan-comments
+                         (point-min) (point-max)))))
+      (should (equal (plist-get comment :open) "-- |")))))
+
+(ert-deftest szum-comments-test-haskell-block-comment ()
+  (with-temp-buffer
+    (insert "f x = x {- old note -} + 1\n")
+    (set-syntax-table (make-syntax-table))
+    (modify-syntax-entry ?\{ "<")
+    (modify-syntax-entry ?\} ">")
+    (setq-local major-mode 'haskell-mode)
+    (setq-local comment-start "{-")
+    (setq-local comment-end "-}")
+    (comment-normalize-vars)
+    (szum-comments-tests--with-stubs
+     (szum-comments-tests--stub-transport
+      "@1\n{- | Old note, documented. -}\n--\n")
+     (szum-comments)
+     (should (equal (buffer-string)
+                    "f x = x {- | Old note, documented. -} + 1\n")))))
+
+(ert-deftest szum-comments-test-parse-reply-drops-malformed ()
+  (should (equal (szum-comments--parse-reply
+                  "Here you go:\n@1\n// first\n--\n==\n@2\n// second\n")
+                 '((1 . "// first"))))
+  (should-not (szum-comments--parse-reply "no records here")))
+
+(ert-deftest szum-comments-test-duplicate-reply-block-rejected ()
+  (with-temp-buffer
+    (insert "// first\nfn a() {}\n")
+    (szum-comments-tests--rust-comments)
+    (szum-comments-tests--with-stubs
+     (szum-comments-tests--stub-transport
+      "@1\n// A.\n--\n@1\n// B.\n--\n")
+     (szum-comments)
+     (should (equal (buffer-string) "// first\nfn a() {}\n"))
+     (should-not szum-comments--pending))))
+
+(ert-deftest szum-comments-test-reply-without-blocks-leaves-buffer ()
+  (with-temp-buffer
+    (insert "// first\nfn a() {}\n")
+    (szum-comments-tests--rust-comments)
+    (szum-comments-tests--with-stubs
+     (szum-comments-tests--stub-transport "nothing useful")
+     (szum-comments)
+     (should (equal (buffer-string) "// first\nfn a() {}\n")))))
 
 (provide 'szum-comments-tests)
 ;;; szum-comments-tests.el ends here
