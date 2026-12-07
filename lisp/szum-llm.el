@@ -270,10 +270,46 @@ different transport set this to a function called with URL, HEADERS, BODY,
 an ON-DONE callback taking (STATUS RESPONSE-BODY) and an ON-ERROR callback
 taking a message string.")
 
-(defcustom szum-llm-timeout 120
-  "Seconds to wait for a completion response before giving up."
+(defcustom szum-llm-timeout 60
+  "Minimum seconds to wait for a completion response before giving up.
+
+The actual deadline grows with the size of the request; see
+`szum-llm-timeout-for'."
   :type 'integer
   :group 'szum-llm)
+
+(defcustom szum-llm-timeout-per-ktoken 20
+  "Seconds allowed per 1000 tokens of estimated work.
+
+\"Work\" is the input estimate plus the expected output estimate.  At the
+default, the deadline assumes about 50 tokens per second, which is
+conservative for reasoning models."
+  :type 'integer
+  :group 'szum-llm)
+
+(defcustom szum-llm-timeout-max 1800
+  "Upper bound, in seconds, on any computed deadline."
+  :type 'integer
+  :group 'szum-llm)
+
+(defvar szum-llm--timeout nil
+  "Deadline of the request currently being dispatched.")
+
+(defun szum-llm-timeout-for (text spec)
+  "Return the deadline in seconds for a request carrying TEXT to SPEC.
+
+The estimate is coarse but scales the way the work does: input tokens at
+about four characters each, plus an output estimate of 1.5x the input plus
+1000 tokens, capped by the model's :max-tokens.  The result is never below
+`szum-llm-timeout' and never above `szum-llm-timeout-max'."
+  (let* ((input-tokens (ceiling (/ (length text) 4.0)))
+         (budget (or (plist-get spec :max-tokens) 4096))
+         (output-estimate (min budget
+                               (+ 1000 (ceiling (* input-tokens 1.5)))))
+         (work (+ input-tokens output-estimate)))
+    (min szum-llm-timeout-max
+         (+ szum-llm-timeout
+            (ceiling (* szum-llm-timeout-per-ktoken (/ work 1000.0)))))))
 
 (defun szum-llm--strip-bom (string)
   "Return STRING without a leading byte-order mark."
@@ -320,14 +356,14 @@ Return (ok . PLIST) carrying :text, :stop, :truncated and :format, or
                             (concat "\\" (char-to-string character))
                           (char-to-string character)))))))
 
-(defun szum-llm--curl-config (url headers body-file response-file)
-  "Return curl configuration text for URL, HEADERS and BODY-FILE."
+(defun szum-llm--curl-config (url headers body-file response-file timeout)
+  "Return curl configuration text for URL, HEADERS, BODY-FILE and TIMEOUT."
   (concat
    (format "url = \"%s\"\n" (szum-llm--curl-escape url))
    "request = \"POST\"\n"
    "silent\n"
    "show-error\n"
-   (format "max-time = %d\n" szum-llm-timeout)
+   (format "max-time = %d\n" timeout)
    (format "output = \"%s\"\n" (szum-llm--curl-escape response-file))
    "write-out = \"%{http_code}\"\n"
    (mapconcat (lambda (header)
@@ -345,7 +381,8 @@ ON-DONE receives (STATUS . RESPONSE-BODY); ON-ERROR receives a message.
 curl is used instead of url.el because url.el 27 aborts any request whose
 Authorization header is answered with 401, and never delivers the provider's
 error body to the caller.  curl also gives the request a real timeout."
-  (let ((curl (executable-find "curl")))
+  (let ((curl (executable-find "curl"))
+        (timeout (or szum-llm--timeout szum-llm-timeout)))
     (unless curl
       (user-error "szum-llm: the `curl' program is required for HTTP requests"))
     (let* ((directory (make-temp-file "szum-llm-" t))
@@ -357,7 +394,8 @@ error body to the caller.  curl also gives the request a real timeout."
           (set-buffer-multibyte nil)
           (insert body)))
       (with-temp-file config-file
-        (insert (szum-llm--curl-config url headers body-file response-file)))
+        (insert (szum-llm--curl-config url headers body-file response-file
+                                       timeout)))
       (set-file-modes body-file #o600)
       (set-file-modes config-file #o600)
       (condition-case err
@@ -409,6 +447,7 @@ the transport rejects it synchronously."
          (format (plist-get spec :format))
          (url (szum-llm-endpoint spec))
          (headers (szum-llm-build-headers spec secret))
+         (szum-llm--timeout (szum-llm-timeout-for text spec))
          (body (encode-coding-string
                 (json-encode (szum-llm-build-payload spec system text))
                 'utf-8)))

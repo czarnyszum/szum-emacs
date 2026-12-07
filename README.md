@@ -200,7 +200,9 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 | `szum-llm-models` | 17 entries | Model registry |
 | `szum-llm-model-default` | `nil` | Pinned default; nil uses the most recent model |
 | `szum-llm-credentials-file` | `~/.dsh/.credentials.yaml` | Secret store |
-| `szum-llm-timeout` | `120` | Seconds before a request is abandoned |
+| `szum-llm-timeout` | `60` | Floor for the computed deadline, in seconds |
+| `szum-llm-timeout-per-ktoken` | `20` | Seconds added per 1000 estimated tokens |
+| `szum-llm-timeout-max` | `1800` | Ceiling for the computed deadline |
 | `szum-comments-constitution` | see `lisp/szum-comments.el` | System prompt |
 | `szum-llm-http-function` | `nil` | Transport override, used by the tests |
 
@@ -219,7 +221,10 @@ with a stubbed transport.
 ## Limitations
 
 - No streaming: the answer arrives in one piece after the request completes.
-- A request gives up after `szum-llm-timeout` seconds, 120 by default.
+- The deadline grows with the request: `szum-llm-timeout` seconds as a floor,
+  plus `szum-llm-timeout-per-ktoken` per 1000 tokens of estimated work, capped
+  at `szum-llm-timeout-max`.  A 1 KB buffer gets about 90 s, a 40 KB buffer
+  about 580 s.
 - One turn only — no conversation history between invocations.
 - The whole buffer is sent on `szum-comments`; very large files can exceed a
   model's context window.

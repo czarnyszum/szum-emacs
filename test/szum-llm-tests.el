@@ -217,5 +217,30 @@
       (szum-llm-select-model))
     (should (equal default "Opus — anthropic/claude-opus-5.5"))))
 
+(ert-deftest szum-llm-test-timeout-scales-with-size ()
+  (let* ((spec (list :max-tokens 16384))
+         (small (szum-llm-timeout-for (make-string 1000 ?x) spec))
+         (large (szum-llm-timeout-for (make-string 40000 ?x) spec)))
+    (should (>= small szum-llm-timeout))
+    (should (< small large))
+    (should (<= large szum-llm-timeout-max))))
+
+(ert-deftest szum-llm-test-timeout-is-capped ()
+  (should (= szum-llm-timeout-max
+             (szum-llm-timeout-for (make-string 1000000 ?x)
+                                   (list :max-tokens 400000)))))
+
+(ert-deftest szum-llm-test-timeout-reaches-transport ()
+  (let* ((spec (szum-llm-model-spec "deepseek"))
+         (text (make-string 2000 ?x))
+         (seen nil)
+         (szum-llm-http-function
+          (lambda (_url _headers _body _ok _err)
+            (setq seen szum-llm--timeout))))
+    (szum-llm-complete spec "s" text
+                       (lambda (_result) nil)
+                       (lambda (_message) nil))
+    (should (equal seen (szum-llm-timeout-for text spec)))))
+
 (provide 'szum-llm-tests)
 ;;; szum-llm-tests.el ends here
