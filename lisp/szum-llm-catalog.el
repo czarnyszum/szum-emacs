@@ -11,98 +11,98 @@
 
 (defconst szum-llm-catalog
   '(
-    ("opus"
-     :label "Opus — anthropic/claude-opus-5.5"
+    ("opus-5.5"
+     :label "opus-5.5"
      :provider "routerai-anthropic"
      :model "anthropic/claude-opus-5.5"
      :max-tokens 32768
      :context-window 1000000)
-    ("fable"
-     :label "Fable — anthropic/claude-fable-5.2"
+    ("fable-5.2"
+     :label "fable-5.2"
      :provider "routerai-anthropic"
      :model "anthropic/claude-fable-5.2"
      :max-tokens 32768
      :context-window 1000000)
-    ("astra"
-     :label "Astra — openai/gpt-6.2-astra"
+    ("astra-6.2"
+     :label "astra-6.2"
      :provider "routerai-openai"
      :model "openai/gpt-6.2-astra"
      :max-tokens 32768
      :context-window 1050000)
-    ("astra-pro"
-     :label "Astra Pro — openai/gpt-6.2-astra-pro"
+    ("astra-pro-6.2"
+     :label "astra-pro-6.2"
      :provider "routerai-openai"
      :model "openai/gpt-6.2-astra-pro"
      :max-tokens 32768
      :context-window 1050000)
     ("qwen4-max"
-     :label "Qwen — qwen/qwen4-max"
+     :label "qwen4-max"
      :provider "routerai-openai"
      :model "qwen/qwen4-max"
      :max-tokens 32768
      :context-window 1000000)
-    ("glm"
-     :label "GLM — z-ai/glm-5.3"
+    ("glm-5.3"
+     :label "glm-5.3"
      :provider "routerai-openai"
      :model "z-ai/glm-5.3"
      :max-tokens 32768
      :context-window 1048576)
     ("glm-5.4"
-     :label "GLM 5.4 — z-ai/glm-5.4"
+     :label "glm-5.4"
      :provider "routerai-openai"
      :model "z-ai/glm-5.4"
      :max-tokens 32768
      :context-window 1048576)
     ("kimi-k3"
-     :label "Kimi K3 — moonshotai/kimi-k3"
+     :label "kimi-k3"
      :provider "moonshotai"
      :model "kimi-k3"
      :max-tokens 32768
      :context-window 1048576)
     ("kimi-k3.1-pro"
-     :label "Kimi K3.1 Pro — moonshotai/kimi-k3.1-pro"
+     :label "kimi-k3.1-pro"
      :provider "moonshotai"
      :model "kimi-k3.1-pro"
      :max-tokens 32768
      :context-window 1048576)
     ("sonnet-5.5"
-     :label "Sonnet 5.5 — anthropic/claude-sonnet-5.5"
+     :label "sonnet-5.5"
      :provider "routerai-anthropic"
      :model "anthropic/claude-sonnet-5.5"
      :max-tokens 32768
      :context-window 1000000)
-    ("sol"
-     :label "Sol — openai/gpt-6.2-sol"
+    ("sol-6.2"
+     :label "sol-6.2"
      :provider "routerai-openai"
      :model "openai/gpt-6.2-sol"
      :max-tokens 32768
      :context-window 1050000)
-    ("sol-pro"
-     :label "Sol Pro — openai/gpt-6.2-sol-pro"
+    ("sol-pro-6.2"
+     :label "sol-pro-6.2"
      :provider "routerai-openai"
      :model "openai/gpt-6.2-sol-pro"
      :max-tokens 32768
      :context-window 1050000)
     ("gemini-4-carbon"
-     :label "Gemini 4 Carbon — google/gemini-4-carbon"
+     :label "gemini-4-carbon"
      :provider "routerai-openai"
      :model "google/gemini-4-carbon"
      :max-tokens 32768
      :context-window 1048576)
     ("gemini-4-neon"
-     :label "Gemini 4 Neon — google/gemini-4-neon"
+     :label "gemini-4-neon"
      :provider "routerai-openai"
      :model "google/gemini-4-neon"
      :max-tokens 32768
      :context-window 1048576)
     ("gemini-3.8-flash"
-     :label "Gemini 3.8 Flash — google/gemini-3.8-flash"
+     :label "gemini-3.8-flash"
      :provider "routerai-openai"
      :model "google/gemini-3.8-flash"
      :max-tokens 32768
      :context-window 1048576)
     ("grok-4.7"
-     :label "Grok 4.7 — x-ai/grok-4.7"
+     :label "grok-4.7"
      :provider "routerai-openai"
      :model "x-ai/grok-4.7"
      :max-tokens 32768

@@ -29,22 +29,56 @@ never hands the provider's error body to the caller.
 
 ## Install
 
+Add the checkout to `load-path` and load both command files.  Append this to
+your init file (`~/.emacs`, `~/.emacs.d/init.el`, or wherever your
+`user-init-file` lives):
+
 ```elisp
-(add-to-list 'load-path "/path/to/szum-emacs/lisp")
-(require 'szum-comments)        ; loads szum-llm too
-(require 'szum-comments-region) ; optional
+(add-to-list 'load-path "/home/zhxdmu/projects/szum-emacs/lisp")
+(require 'szum-comments)        ; also loads szum-llm and the model catalog
+(require 'szum-comments-region)
 ```
 
-With `use-package`:
+Then either restart Emacs or evaluate the new lines in place:
+
+```
+M-x load-file RET ~/.emacs RET
+```
+
+Nothing is autoloaded: until these `require` forms run, `M-x szum-comments`
+does not exist.  That is deliberate — the package ships no autoloads file, so
+there is no second place to keep in sync with the checkout.
+
+Verify the load before trying a rewrite:
+
+```elisp
+(featurep 'szum-comments)                    ; => szum-comments
+(length (szum-llm-model-ids))                ; => 18
+(commandp 'szum-comments-region)             ; => t
+```
+
+With `use-package` the same thing:
 
 ```elisp
 (use-package szum-comments
-  :load-path "/path/to/szum-emacs/lisp")
+  :load-path "/home/zhxdmu/projects/szum-emacs/lisp")
 
 (use-package szum-comments-region
-  :load-path "/path/to/szum-emacs/lisp"
+  :load-path "/home/zhxdmu/projects/szum-emacs/lisp"
   :after szum-comments)
 ```
+
+No keybindings are installed; bind them yourself if you want them:
+
+```elisp
+(global-set-key (kbd "C-c s c") #'szum-comments)
+(global-set-key (kbd "C-c s r") #'szum-comments-region)
+```
+
+If `M-x szum-comments` reports `no secret named DEEPSEEK_API_KEY`, Emacs
+cannot read `~/.dsh/.credentials.yaml` (see below).  If it reports that
+`curl` is required, the `PATH` of the Emacs process lacks `/usr/bin` — common
+for GUI sessions started from a desktop launcher.
 
 ## Credentials
 
@@ -84,21 +118,26 @@ provider and carries the wire model id, token budget and label; the provider
 supplies format, endpoint and credentials:
 
 ```elisp
-("opus"
- :label "Opus — anthropic/claude-opus-5.5"
+("opus-5.5"
+ :label "opus-5.5"
  :provider "routerai-anthropic"
  :model "anthropic/claude-opus-5.5"
  :max-tokens 32768
  :context-window 1000000)
 ```
 
-Seventeen models ship out of the box:
+Selection ids are lowercase and hyphenated: the row name, plus the version
+from the model id when the row does not already carry one.  `Opus` with
+`anthropic/claude-opus-5.5` becomes `opus-5.5`; `Astra` with
+`openai/gpt-6.2-astra` becomes `astra-6.2`.
+
+Eighteen models ship out of the box:
 
 | Provider | Selection ids |
 | --- | --- |
-| `deepseek-official` | `deepseek` |
-| `routerai-anthropic` | `opus`, `fable`, `sonnet-5.5` |
-| `routerai-openai` | `astra`, `astra-pro`, `sol`, `sol-pro`, `qwen4-max`, `glm`, `glm-5.4`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.8-flash`, `grok-4.7` |
+| `deepseek-official` | `deepseek-flash`, `deepseek-v4-pro` |
+| `routerai-anthropic` | `opus-5.5`, `fable-5.2`, `sonnet-5.5` |
+| `routerai-openai` | `astra-6.2`, `astra-pro-6.2`, `sol-6.2`, `sol-pro-6.2`, `qwen4-max`, `glm-5.3`, `glm-5.4`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.8-flash`, `grok-4.7` |
 | `moonshotai` | `kimi-k3`, `kimi-k3.1-pro` |
 
 The 16 RouterAI and Moonshot rows are generated from the shared catalog in
@@ -197,7 +236,7 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `szum-llm-models` | 17 entries | Model registry |
+| `szum-llm-models` | 18 entries | Model registry |
 | `szum-llm-model-default` | `nil` | Pinned default; nil uses the most recent model |
 | `szum-llm-credentials-file` | `~/.dsh/.credentials.yaml` | Secret store |
 | `szum-llm-timeout` | `60` | Floor for the computed deadline, in seconds |

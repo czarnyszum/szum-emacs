@@ -13,7 +13,7 @@
 (require 'szum-llm)
 (require 'szum-llm-credentials)
 
-(defconst szum-llm-tests--anthropic (szum-llm-model-spec "deepseek"))
+(defconst szum-llm-tests--anthropic (szum-llm-model-spec "deepseek-v4-pro"))
 (defconst szum-llm-tests--openai (szum-llm-model-spec "qwen4-max"))
 
 (ert-deftest szum-llm-test-endpoint-anthropic ()
@@ -159,7 +159,7 @@
       (should (integerp (plist-get spec :max-tokens))))))
 
 (ert-deftest szum-llm-test-routerai-anthropic-endpoint ()
-  (should (equal (szum-llm-endpoint (szum-llm-model-spec "opus"))
+  (should (equal (szum-llm-endpoint (szum-llm-model-spec "opus-5.5"))
                  "https://routerai.ru/api/v1/messages")))
 
 (ert-deftest szum-llm-test-moonshot-bare-id ()
@@ -202,20 +202,20 @@
   (let ((szum-llm-model-history nil)
         (szum-llm--model-label-history nil))
     (cl-letf (((symbol-function 'completing-read)
-               (lambda (&rest _) "Opus — anthropic/claude-opus-5.5")))
-      (should (equal (szum-llm-select-model) "opus")))
-    (should (equal szum-llm-model-history '("opus")))))
+               (lambda (&rest _) "opus-5.5")))
+      (should (equal (szum-llm-select-model) "opus-5.5")))
+    (should (equal szum-llm-model-history '("opus-5.5")))))
 
 (ert-deftest szum-llm-test-model-history-sets-default ()
-  (let ((szum-llm-model-history '("opus"))
+  (let ((szum-llm-model-history '("opus-5.5"))
         (szum-llm--model-label-history nil)
         (default nil))
     (cl-letf (((symbol-function 'completing-read)
                (lambda (_prompt _choices &rest args)
                  (setq default (nth 4 args))
-                 "Opus — anthropic/claude-opus-5.5")))
+                 "opus-5.5")))
       (szum-llm-select-model))
-    (should (equal default "Opus — anthropic/claude-opus-5.5"))))
+    (should (equal default "opus-5.5"))))
 
 (ert-deftest szum-llm-test-timeout-scales-with-size ()
   (let* ((spec (list :max-tokens 16384))
@@ -231,7 +231,7 @@
                                    (list :max-tokens 400000)))))
 
 (ert-deftest szum-llm-test-timeout-reaches-transport ()
-  (let* ((spec (szum-llm-model-spec "deepseek"))
+  (let* ((spec (szum-llm-model-spec "deepseek-v4-pro"))
          (text (make-string 2000 ?x))
          (seen nil)
          (szum-llm-http-function

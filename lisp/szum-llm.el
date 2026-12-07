@@ -62,8 +62,13 @@ Models name a provider; `szum-llm-model-spec' merges the two."
 
 (defcustom szum-llm-models
   (append
-   '(("deepseek"
-      :label "DeepSeek V4 Pro (official)"
+   '(("deepseek-flash"
+      :label "deepseek-flash"
+      :provider "deepseek-official"
+      :model "deepseek-flash"
+      :max-tokens 16384)
+     ("deepseek-v4-pro"
+      :label "deepseek-v4-pro"
       :provider "deepseek-official"
       :model "deepseek-v4-pro"
       :max-tokens 16384

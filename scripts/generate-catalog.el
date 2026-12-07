@@ -38,12 +38,21 @@
    ((equal provider "moonshotai") "moonshotai")
    (t (error "generate-catalog: no provider for %s/%s" provider protocol))))
 
-(defun szum-generate--slug (row)
-  "Return the selection id for catalog ROW."
+(defun szum-generate--slug (row id)
+  "Return the selection id for catalog ROW with model ID.
+
+The id is the row name, lowercased and hyphenated.  When the row carries no
+version number, the first version in the model id is appended, so \"Opus\"
+with \"anthropic/claude-opus-5.5\" becomes \"opus-5.5\"."
   (or (cdr (assoc row szum-generate--slug-overrides))
-      (string-trim
-       (replace-regexp-in-string "[^a-z0-9.]+" "-" (downcase row))
-       "-" "-")))
+      (let ((base (string-trim
+                   (replace-regexp-in-string "[^a-z0-9.]+" "-" (downcase row))
+                   "-" "-")))
+        (if (string-match-p "[0-9]" base)
+            base
+          (if (string-match "\\([0-9]+\\(?:\\.[0-9]+\\)*\\)" id)
+              (concat base "-" (match-string 1 id))
+            base)))))
 
 (defun szum-generate--wire-id (provider id)
   "Return the id sent to PROVIDER for catalog model ID.
@@ -61,6 +70,7 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
          (provider-name (alist-get 'provider model))
          (provider (szum-generate--provider provider-name
                                             (alist-get 'protocol model)))
+         (slug (szum-generate--slug row id))
          (max-tokens (min szum-generate--max-tokens-cap
                           (alist-get 'maxOutputTokens model))))
     (format (concat "    (%s\n"
@@ -69,8 +79,8 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
                     "     :model %s\n"
                     "     :max-tokens %d\n"
                     "     :context-window %d)")
-            (prin1-to-string (szum-generate--slug row))
-            (prin1-to-string (format "%s — %s" row id))
+            (prin1-to-string slug)
+            (prin1-to-string slug)
             (prin1-to-string provider)
             (prin1-to-string (szum-generate--wire-id provider-name id))
             max-tokens
@@ -128,7 +138,7 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
                    row))
           (unless (integerp (alist-get 'contextWindow model))
             (error "generate-catalog: row %S has no contextWindow" row))
-          (let ((slug (szum-generate--slug row)))
+          (let ((slug (szum-generate--slug row (alist-get 'id model))))
             (when (string-empty-p slug)
               (error "generate-catalog: row %S yields an empty id" row))
             (when (member slug seen)
