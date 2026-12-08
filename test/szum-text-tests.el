@@ -225,6 +225,40 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
       (should (integerp (or (szum-test-request-field 'max_completion_tokens)
                             (szum-test-request-field 'max_tokens)))))))
 
+;;; Account for the assembled user message, not the raw source
+
+(ert-deftest szum-text-test-budget-counts-the-whole-user-message ()
+  (let* ((source (make-string 400000 ?x))
+         (instructions (make-string 4000 ?i)))
+    (with-temp-buffer
+      (insert source)
+      (deactivate-mark)
+      (szum-text-tests--with-transport
+       (szum-test-transport 'openai '("REPLY"))
+       (szum-text-deep "grok-4.7" instructions))
+      (let* ((spec (szum-llm-with-max-reasoning
+                    (szum-llm-model-spec "grok-4.7")))
+             (plan (szum-prompt-plan :constitution szum-text-deep-constitution
+                                     :instructions instructions
+                                     :body source))
+             (system (plist-get plan :system))
+             (user (plist-get plan :user))
+             (granted (szum-test-request-field 'max_completion_tokens))
+             (from-user
+              (szum-llm-granted-tokens
+               (szum-llm-request-budget spec user
+                                        szum-text--deep-expansion system)))
+             (from-source
+              (szum-llm-granted-tokens
+               (szum-llm-request-budget spec source
+                                        szum-text--deep-expansion system))))
+        ;; The budget counts the assembled user message, which carries the
+        ;; instructions; this is the convention `szum-comments' follows.
+        (should (= granted from-user))
+        ;; The instructions make the two conventions differ: a site budgeting
+        ;; only the source over-grants and can overflow the context window.
+        (should (> from-source from-user))))))
+
 ;;; Span capture before the prompts
 
 (ert-deftest szum-text-test-interactive-selects-model ()

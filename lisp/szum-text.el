@@ -111,17 +111,18 @@ EXPANSION is the expected output/input ratio used by
 `szum-llm-request-budget': 1.0 for a same-size edit,
 `szum-text--deep-expansion' for the deep rewrite.
 
-Build the prompt plan first, then size the request with the plan's system
-prompt counted against the model's context window through
-`szum-llm-request-budget'.  A size-guard `user-error' or a blank selection
-therefore fails before anything is sent.  The task carries no :apply, so the
-runner replaces the span with the normalised reply.  No buffer edit happens
-here."
+Build the prompt plan first, then size the request with the plan's user message
+and system prompt counted against the model's context window through
+`szum-llm-request-budget'.  Budgeting the assembled user message (not the raw
+source) counts any instructions block and is the same convention
+`szum-comments' uses.  A size-guard `user-error' or a blank selection therefore
+fails before anything is sent.  The task carries no :apply, so the runner
+replaces the span with the normalised reply.  No buffer edit happens here."
   (let* ((source (buffer-substring-no-properties beg end))
          (plan (szum-prompt-plan :constitution constitution
                                  :instructions instructions
                                  :body source))
-         (spec (szum-llm-request-budget spec source expansion
+         (spec (szum-llm-request-budget spec (plist-get plan :user) expansion
                                         (plist-get plan :system))))
     (szum-transform-run
      beg end

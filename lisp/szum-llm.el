@@ -348,18 +348,58 @@ Completions as `reasoning_effort'."
                                           300 nil nil "...")))))
 
 (defun szum-llm-strip-fences (text)
-  "Return TEXT without one Markdown fence wrapping all of it.
+  "Return TEXT with the model's Markdown wrapper removed, or the empty string.
 
-Uses string operations instead of a regexp over the whole body, which
-overflows the regexp stack on large replies."
-  (let ((trimmed (string-trim text)))
-    (if (string-match "\\`\\(```\\|~~~\\)[^\n]*\n" trimmed)
-        (let ((body (substring trimmed (match-end 0))))
-          (if (string-match "\n\\(```\\|~~~\\)[ \t]*\\'" body)
-              (substring body 0 (match-beginning 0))
-            text))
-      text)))
+The decision is positional, never a scan for the first plausible closing
+fence, so two separate delimiters can make the reply ambiguous: a reply whose
+wrapper cannot be identified returns the empty string, and the caller then
+shows it in the result buffer instead of writing it into a buffer.  That is
+the guarantee: a fence delimiter belonging to the model's wrapper is never
+written into the user's text.
 
+A fence-like line has, after optional leading whitespace, a run of at least
+two backticks or of at least two tildes.  The opener is the first non-blank
+line: after optional leading whitespace, at least three characters of one
+marker, optionally followed by an info string.  The closer is the last
+non-blank line: after optional leading whitespace, at least three characters
+of the same marker, followed by whitespace only.  When TEXT has no fence-like
+line it is returned trimmed.  Otherwise the wrapper is removed only when both
+the opener and the closer hold and the body has no short (one-character or
+two-character) fence-like line; the result is the text strictly between them.
+Any other fence-like reply is ambiguous and returns the empty string."
+  (let* ((trimmed (string-trim text))
+         (lines (split-string trimmed "\n"))
+         (first (car lines))
+         (last (car (last lines)))
+         (fence-like-p (lambda (line)
+                         (and (string-match "\\`[ \t]*\\(`+\\|~+\\)" line)
+                              (match-string 1 line))))
+         (fence-like nil))
+    (dolist (line lines)
+      (when (funcall fence-like-p line)
+        (setq fence-like t)))
+    (if (not fence-like)
+        trimmed
+      (let* ((opening-run (and first (funcall fence-like-p first)))
+             (closing-run (and last (funcall fence-like-p last)))
+             (opener (and opening-run (>= (length opening-run) 3)))
+             (closer (and opener opening-run closing-run
+                          (eq (aref opening-run 0) (aref closing-run 0))
+                          (>= (length closing-run) 3)
+                          (string-match-p
+                           "\\`[ \t\r]*\\'"
+                           (substring last (match-end 0))))))
+        (if (not (and opener closer))
+            ""
+          (let ((inner (butlast (cdr lines)))
+                (ambiguous nil))
+            (dolist (line inner)
+              (let ((run (funcall fence-like-p line)))
+                (when (and run (< (length run) 3))
+                  (setq ambiguous t))))
+            (if ambiguous
+                ""
+              (mapconcat #'identity inner "\n"))))))))
 (defvar szum-llm-http-function nil
   "Transport used by `szum-llm-complete'.
 

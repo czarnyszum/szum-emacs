@@ -115,10 +115,40 @@
     (should (string-match-p "bad gateway" message))))
 
 (ert-deftest szum-llm-test-strip-fences ()
-  (should (equal (szum-llm-strip-fences "```rust\nfn f() {}\n```") "fn f() {}"))
-  (should (equal (szum-llm-strip-fences "~~~\nfn f() {}\n~~~") "fn f() {}"))
-  (should (equal (szum-llm-strip-fences "fn f() {}\n") "fn f() {}\n"))
-  (should (equal (szum-llm-strip-fences "```\na\n```\ntrailing") "```\na\n```\ntrailing")))
+  (should (equal (szum-llm-strip-fences "```rust\nfn f() {}\n```")
+                 "fn f() {}"))
+  (should (equal (szum-llm-strip-fences "~~~\nfn f() {}\n~~~")
+                 "fn f() {}"))
+  ;; A reply with no fence-like line is returned trimmed.
+  (should (equal (szum-llm-strip-fences "fn f() {}\n") "fn f() {}"))
+  (should (equal (szum-llm-strip-fences "plain reply\n") "plain reply")))
+
+(ert-deftest szum-llm-test-strip-fences-positional-rule ()
+  ;; The wrapper is identified by position only: first and last non-blank
+  ;; lines.  A reply whose wrapper is ambiguous returns the empty string, so
+  ;; the caller refuses it instead of writing a fence delimiter into a buffer.
+  ;; Complete wrapper: remove it.
+  (should (equal (szum-llm-strip-fences "```\ncode\n```") "code"))
+  (should (equal (szum-llm-strip-fences "```\nprose\n```\ncode\n```")
+                 "prose\n```\ncode"))
+  ;; Indented closers are valid.
+  (should (equal (szum-llm-strip-fences "```\ncode\n  ```") "code"))
+  (should (equal (szum-llm-strip-fences "```\ncode\n\t```") "code"))
+  ;; Empty or text-only wrappers give an empty body.
+  (should (equal (szum-llm-strip-fences "```\n```") ""))
+  (should (equal (szum-llm-strip-fences "```text\n```") ""))
+  (should (equal (szum-llm-strip-fences "```") ""))
+  ;; Ambiguous wrappers are refused: prose after the closer, an unterminated
+  ;; fence, a preamble before the opener, and malformed closers.
+  (dolist (text '("```\ncode\n```\nTrailing note from the model."
+                  "```\ncode"
+                  "Here is the text:\n```\ncode\n```"
+                  "```\ncode\n~~~"
+                  "~~~\ncode\n```"
+                  "```\ncode\n``"
+                  "```\ncode\n```x"
+                  "```\ncode\n``x\n```"))
+    (should (equal (szum-llm-strip-fences text) ""))))
 
 (ert-deftest szum-llm-test-credentials-file ()
   (let ((file (make-temp-file "szum-llm-creds" nil ".yaml")))

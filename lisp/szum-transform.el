@@ -55,12 +55,12 @@ signals; the span is validated by `szum-transform-run'."
 (defun szum-transform-span-markers ()
   "Return the target span of the calling command as a cons of markers.
 
-The span is the active region when there is one, else the whole buffer.  The
-start marker has insertion type nil and the end marker advances on insertion,
-so text typed at either edge stays outside the span.  Resolve the span with
-this function *before* prompting: the markers then follow the text when the
-user edits while a prompt is open, so the request and the replacement always
-target the same text."
+The span is the active region when there is one, else the whole buffer.  An
+insertion exactly at either edge lands inside the span: text typed at the
+start stays after the start marker, and text typed at the end moves the end
+marker past it.  Resolve the span with this function *before* prompting: the
+markers then follow the text when the user edits while a prompt is open, so
+the request and the replacement always target the same text."
   (let ((span (szum-transform-region-or-buffer)))
     (cons (copy-marker (car span))
           (copy-marker (cadr span) t))))
@@ -353,16 +353,16 @@ buffer, a dead marker, or a reversed span."
   "Return SOURCE's trailing whitespace shaped for a replacement suffix.
 
 A span that ends in whitespace keeps it.  When the trailing whitespace
-contains a newline the suffix is one newline plus the indentation after the
-last newline, so the next line is not glued to the reply and blank lines are
-not multiplied; otherwise it is the trailing run of spaces, tabs, form feeds
-and vertical tabs."
-  (if (string-match "[ \t\n\r\f\v]+\\'" source)
-      (let ((trail (match-string 0 source)))
-        (if (string-match "\n\\([ \t\r\f\v]*\\)\\'" trail)
-            (concat "\n" (match-string 1 trail))
-          trail))
-    ""))
+contains a newline the suffix is that newline, CRLF included, plus the
+indentation after it, so the next line is not glued to the reply, blank lines
+are not multiplied and a CRLF file stays CRLF; otherwise it is the trailing
+run of spaces, tabs, form feeds and vertical tabs."
+  (let ((trail (if (string-match "[ \t\n\r\f\v]+\\'" source)
+                   (match-string 0 source)
+                 "")))
+    (if (string-match "\\(\r?\n\\)\\([ \t\r\f\v]*\\)\\'" trail)
+        (concat (match-string 1 trail) (match-string 2 trail))
+      trail)))
 
 (defun szum-transform-normalise (text source)
   "Return TEXT shaped for replacing SOURCE.

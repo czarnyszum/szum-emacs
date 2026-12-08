@@ -37,9 +37,9 @@ The shared modules changed some public names and behaviours:
 - Comment replies are validated as one comment in the buffer's own syntax. A
   reply block that would splice bare code under a comment is refused and the
   whole reply is shown, not applied.
-- The apply path preserves the span's trailing whitespace as well as its
-  leading whitespace, and refuses a reply that normalises to nothing instead
-  of blanking the selection.
+- The apply path preserves the span's leading and trailing whitespace — a
+  CRLF terminator stays CRLF — and refuses a reply that normalises to nothing
+  instead of blanking the selection.
 
 Public surface removed: `szum-comments-user-message`,
 `szum-comments-instructions-history`, `szum-llm-truncated-p`,
@@ -437,10 +437,22 @@ organise the prose better, expand it to about 1.5 times its length with the
 explanation a reader needs (intent, consequences, conditions, examples,
 reasoning), never pad or invent facts, honour the additional instructions, and
 return only the text. Both constitutions forbid Markdown fences and
-commentary. The runner strips one wrapping fence from a reply only when the
-original span was not itself fenced. Fence detection allows leading
-whitespace, so a fenced block that begins after blank lines is still
-recognised and keeps its fences.
+commentary. On the plain-rewrite path the runner strips fences from a reply
+only when the original span is not itself fenced; a span that begins with a
+fence after any blank lines keeps its own delimiters. When a reply contains
+no fence lines it is used as ordinary text. If the trimmed reply opens with a
+fence line and its last non-blank line is a closing fence of the same marker —
+an indented closer counts, a mismatched or malformed one does not — the text
+between them is used. Anything else that contains fence lines is refused
+rather than applied: an unterminated fence, a malformed closer, a fenced
+block preceded by other text, or prose after the closing fence. The result is
+a property worth relying on: a fence delimiter from the model's wrapper is
+never written into a buffer. When the rule cannot decide, the reply is shown
+in `*szum-transform result*` and the selection is left untouched. Complete
+fence lines — a run of three or more marker characters — that sit *inside* a
+complete block are treated as content, so a Markdown answer containing a code
+fence still works. A shorter one- or two-character fence-like line inside the
+wrapper makes the reply ambiguous and is refused. An empty body is refused.
 
 ## Language conventions
 
@@ -472,9 +484,10 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
   error in a mode without comment syntax (its whole-span fallback), while in a
   comment-mode buffer it reports `szum-comments: no comments found` as a
   message when nothing unprotected can be sent.
-- The target span is captured as markers before any prompt, so text inserted
-  or deleted while a prompt is open moves the request and the replacement
-  with the selection instead of leaving a stale region.
+- The target span is captured as markers before any prompt. An insertion
+  exactly at either edge lands inside the span, so text typed at the start or
+  the end while a prompt is open becomes part of the rewritten span rather
+  than being left outside it.
 - In the comment-extraction path only matched comment spans are written, so
   code cannot change. A reply block that is not exactly one comment in the
   buffer's syntax (bare code under a comment, an unterminated block) is
@@ -494,11 +507,11 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
   the replaced span keeps its leading ASCII whitespace verbatim — space, tab,
   newline, carriage return, form feed and vertical tab; leading Unicode
   spaces such as U+00A0 and U+3000 are not preserved — and its trailing
-  whitespace shape: one newline plus the indentation after it when the span
-  ends in a newline, otherwise the trailing whitespace run. The reply's own
-  edge whitespace is dropped. A reply that normalises to whitespace only is
-  refused and shown, so it cannot blank the selection. The prompt still sends
-  the selected text trimmed.
+  whitespace shape: the last newline terminator, CRLF or LF, is re-emitted
+  unchanged with any indentation after it, otherwise the trailing whitespace
+  run is kept. The reply's own edge whitespace is dropped. A reply that
+  normalises to whitespace only is refused and shown, so it cannot blank the
+  selection. The prompt still sends the selected text trimmed.
 - Spans below 8192 characters (the larger of the selection and the reply)
   go through `replace-buffer-contents`, whose refined diff is time- and
   cost-bounded (0.5 s and 10000 comparison costs). At 8192 or above, the span
@@ -549,8 +562,8 @@ make smoke     # one optional live request, never part of make test
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
 its own test file and needs no registration. `test/szum-test-helpers.el`
 holds shared fixtures and is deliberately not a suite: the runner matches
-only `szum-*-tests.el`. The suite runs 191 tests (61 llm, 11 prompt, 37
-transform, 51 comments, 31 text) and covers payloads and headers for both wire
+only `szum-*-tests.el`. The suite runs 198 tests (62 llm, 11 prompt, 42
+transform, 51 comments, 32 text) and covers payloads and headers for both wire
 formats, reasoning payloads per format, response classification, error
 reporting, token estimates and the request-budget arithmetic, Markdown-fence
 stripping, secret resolution, prompt assembly, the transform runner (span

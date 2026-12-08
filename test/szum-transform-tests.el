@@ -89,6 +89,26 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
       (should (= (marker-position (car span)) (point-min)))
       (should (= (marker-position (cdr span)) (point-max))))))
 
+(ert-deftest szum-transform-test-span-marker-edges ()
+  ;; Both marker types put an insertion made exactly at the edge inside the
+  ;; span; this is what the docstring and the README promise.
+  (with-temp-buffer
+    (insert "bad text")
+    (szum-test-activate-region 1 9)
+    (let ((span (szum-transform-span-markers)))
+      (goto-char (car span))
+      (insert "B")
+      (should (equal (buffer-substring-no-properties (car span) (cdr span))
+                     "Bbad text"))))
+  (with-temp-buffer
+    (insert "bad text")
+    (szum-test-activate-region 1 9)
+    (let ((span (szum-transform-span-markers)))
+      (goto-char (cdr span))
+      (insert "E")
+      (should (equal (buffer-substring-no-properties (car span) (cdr span))
+                     "bad textE")))))
+
 ;;; Success paths
 
 (ert-deftest szum-transform-test-default-apply-replaces-and-undoes ()
@@ -380,6 +400,67 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
         (should (equal header-line-format
                        "not applied: could not apply: the answer is blank"))))))
 
+(ert-deftest szum-transform-test-empty-fenced-reply-not-applied ()
+  (with-temp-buffer
+    (insert "Hello\n")
+    (szum-test-clean-result-buffer)
+    (szum-transform-tests--with-transport
+     (szum-transform-tests--transport "```\n```")
+     (szum-transform-run (point-min) (point-max)
+                         (szum-transform-tests--task "test-command")))
+    ;; The fenced reply contributes nothing: it is refused, not pasted raw.
+    (should (equal (buffer-string) "Hello\n"))
+    (should-not szum-transform--pending)
+    (let ((result (get-buffer "*szum-transform result*")))
+      (should result)
+      (with-current-buffer result
+        (should (equal header-line-format
+                       "not applied: could not apply: the answer is blank"))))))
+
+(ert-deftest szum-transform-test-fenced-wrapper-removed ()
+  ;; A complete wrapper is removed; its indentation or a nested fence in the
+  ;; body changes nothing.
+  (dolist (case '(("```\ncode\n```" . "code\n")
+                  ("```\ncode\n  ```" . "code\n")
+                  ("```\ncode\n\t```" . "code\n")
+                  ("```\nprose\n```\ncode\n```" . "prose\n```\ncode\n")
+                  ("plain reply" . "plain reply\n")))
+    (with-temp-buffer
+      (insert "Hello\n")
+      (szum-test-clean-result-buffer)
+      (szum-transform-tests--with-transport
+       (szum-transform-tests--transport (car case))
+       (szum-transform-run (point-min) (point-max)
+                           (szum-transform-tests--task "test-command")))
+      (should (equal (buffer-string) (cdr case)))
+      (should-not szum-transform--pending))))
+
+(ert-deftest szum-transform-test-malformed-fenced-reply-not-applied ()
+  ;; A reply whose closing fence is malformed must be refused like any other
+  ;; empty answer: the buffer stays byte-identical and the reply is shown in
+  ;; the result buffer, never applied.
+  (dolist (reply '("```\ncode\n~~~" "~~~\ncode\n```"
+                   "```\ncode\n``" "```\ncode\n```x"
+                   "```\ncode\n``x\n```"
+                   "```\ncode\n```\nTrailing note from the model."
+                   "Here is the text:\n```\ncode\n```"
+                   "```\ncode"))
+    (with-temp-buffer
+      (insert "Hello\n")
+      (let ((before (buffer-string)))
+        (szum-test-clean-result-buffer)
+        (szum-transform-tests--with-transport
+         (szum-transform-tests--transport reply)
+         (szum-transform-run (point-min) (point-max)
+                             (szum-transform-tests--task "test-command")))
+        (should (equal (buffer-string) before))
+        (should-not szum-transform--pending)
+        (let ((result (get-buffer "*szum-transform result*")))
+          (should result)
+          (with-current-buffer result
+            (should (equal header-line-format
+                           "not applied: could not apply: the answer is blank"))))))))
+
 (ert-deftest szum-transform-test-apply-preserves-trailing-whitespace ()
   ;; A span ending in a space keeps it, so the next word is not glued on.
   (with-temp-buffer
@@ -605,6 +686,15 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
   (let ((source "```rust\nfn f() {}\n```\n")
         (reply "```rust\nfn f() {}\n```\n"))
     (should (equal (szum-transform-normalise reply source) reply))))
+
+(ert-deftest szum-transform-test-normalise-preserves-terminator ()
+  ;; Explicit char codes: 72 105 = "Hi", 13 10 = CRLF.
+  (should (equal (string-to-list (szum-transform-normalise "Hi" "a\r\n"))
+                 (list 72 105 13 10)))
+  (should (equal (string-to-list (szum-transform-normalise "Hi" "a\n"))
+                 (list 72 105 10)))
+  (should (equal (string-to-list (szum-transform-normalise "Hi" "a\r\n    "))
+                 (list 72 105 13 10 32 32 32 32))))
 
 (ert-deftest szum-transform-test-normalise-trailing-whitespace-suffix ()
   (should (equal (szum-transform-normalise "Hi" "a ") "Hi "))
