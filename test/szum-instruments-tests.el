@@ -440,7 +440,7 @@ the wrong workspace is visible instead of being silently accepted."
                                                     draft)
                                 "szum-refine"))
                  (should (equal (buffer-local-value 'szum-draft--request draft)
-                                (cons 'refine (plist-get goal :id))))
+                                (cons 'refine (list (plist-get goal :id)))))
                  (should (equal (buffer-local-value 'szum-draft--model draft)
                                 "opus-5.5"))
                  ;; A second send is refused while one is in flight.
@@ -474,6 +474,46 @@ the wrong workspace is visible instead of being silently accepted."
                 :type 'user-error)
                (should (= 0 szum-test-transport-count))
                (should-not (szum-instruments-tests--draft)))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest szum-instruments-test-fill-all-goals-skips-goals-without-holes ()
+  ;; With C-u a fill names every goal, then keeps only the goals that have a
+  ;; hole and messages the others: one request goes out naming just the
+  ;; hole-bearing goal.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "body = szum-hole \"compute it\"\nDEFINE plain body\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((holed (szum-instruments-tests--add-pin 'goal 1))
+                  (plain (szum-instruments-tests--add-pin 'goal 2)))
+              (should (szum-instruments--holes holed))
+              (should-not (szum-instruments--holes plain))
+              (szum-instruments-tests--with-transport
+               (szum-instruments-tests--capturing-transport)
+               (cl-letf (((symbol-function 'szum-llm-select-model)
+                          (lambda (&optional _prompt) "deepseek-v4-pro")))
+                 (let ((current-prefix-arg '(4)))
+                   (call-interactively #'szum-fill)))
+               ;; Exactly one request, before the reply arrives.
+               (should (= 1 szum-test-transport-count))
+               (let ((user (szum-instruments-tests--user
+                            (car (last szum-test-requests)))))
+                 (should (string-match-p
+                          (format "Goal fragment: %d\\." (plist-get holed :id))
+                          user))
+                 (should-not (string-match-p "Goal fragments:" user))
+                 (should-not (string-match-p
+                              (format "Goal fragment: %d\\."
+                                      (plist-get plain :id))
+                              user)))
+               ;; The stored request names only the hole-bearing goal.
+               (let ((draft (szum-instruments-tests--draft)))
+                 (should draft)
+                 (should (equal (buffer-local-value 'szum-draft--request draft)
+                                (cons 'fill (list (plist-get holed :id)))))
+                 (with-current-buffer draft
+                   (szum-transform-cancel))))))
         (set-buffer-modified-p nil)))))
 
 ;;; Command surface

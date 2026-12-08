@@ -28,6 +28,7 @@
 
 ;;; Code:
 
+(require 'crm)
 (require 'subr-x)
 (require 'szum-pinboard)
 (require 'szum-draft)
@@ -57,22 +58,29 @@ header and the next is the verbatim fragment text.  The lines at the top that
 begin with \";; szum draft\" are a header, not a fragment.
 
 Fragments of kind persistent and context are READ-ONLY: the user pinned them
-as context, and nothing in them may change.  Only fragments of kind goal are
-yours to edit, and only inside the goal itself.
+as context, and nothing in them may change.  Of the goal fragments, only the
+ones the request names are yours to edit; every other goal fragment is
+read-only for this request.  Edit a named goal only inside itself.
 
-The request is one of:
+The request names one or more goal fragments and is one of:
 
-- refine: decompose the goal into subgoals by introducing intermediate types
-  and functions.  A function you add may have an unimplemented body; write that
+- refine: decompose each named goal into subgoals by introducing intermediate
+  types and functions.  Each named goal is decomposed independently, and the
+  definitions you add to it belong inside that same goal: append them at its
+  end.  A helper that two named goals need goes in the first named goal that
+  needs it.  A function you add may have an unimplemented body; write that
   body as a hole: the token szum-hole followed on the same line by a
   description of what belongs there in double quotes, for example
       body = szum-hole \"parse the header and return its length\"
   A later fill request replaces the hole with code satisfying the
   description, so state the required behaviour precisely.
-- fill: replace every hole in the goal with working code that satisfies its
-  description.
-- consult: answer the question the goal asks, using the other fragments as
-  context.  Nothing in the workspace changes.
+- fill: replace every hole in each named goal with working code that satisfies
+  its description.
+- consult: answer the question each named goal asks, using the other fragments
+  as context.  Nothing in the workspace changes.  When several goals are
+  named, write one section per goal, each starting with its own line
+  `Goal fragment <id>:` in ascending id order; for a single named goal reply
+  with plain prose and no heading.
 
 Reply to a refine or fill request with hunks and nothing else: no prose, no
 explanation, no Markdown code fences, and never echo a whole fragment.  A hunk
@@ -107,19 +115,23 @@ space and \"begin\" or \"end\" after the id on the hunk header line
 \(@@ szum hunk <id> begin) and make every body line a \"+\" line.
 
 A hunk that edits a persistent or context fragment, a hunk for an unknown
-fragment id, a malformed line, or any text outside a hunk makes the whole
-reply unusable: nothing is applied if any part of it is invalid.
+fragment id, a hunk that edits a goal the request does not name, a malformed
+line, or any text outside a hunk makes the whole reply unusable: nothing is
+applied if any part of it is invalid.
 
-Reply to a consult request with the answer as plain prose and nothing else:
-no hunks, no Markdown fences, no preamble."
+Reply to a consult request with plain prose and nothing else: no hunks, no
+Markdown fences, no preamble, and no text before the first section heading when
+several goals are named."
   "System prompt (constitution) sent with every instrument request.
 
 It fixes the draft format (the fragment delimiters), the read-only rule for
-persistent and context fragments, the hole convention that `refine' writes and
-`fill' fills, and the strict hunk reply format `szum-patch' validates.  The
-number of context lines stated here must stay in sync with
-`szum-patch-context-lines'.  It is static: the same string is sent with every
-call."
+persistent and context fragments and for goal fragments the request does not
+name, the hole convention that `refine' writes and `fill' fills, the
+multi-goal rules for refining, filling and consulting, and the strict hunk
+reply format `szum-patch' validates.  The number of context lines stated here
+must stay in sync with `szum-patch-context-lines'.  It is static: the same
+string is sent with every call, so a customised value keeps the wording it was
+saved with and does not pick up later changes."
   :type 'string
   :group 'szum-instruments)
 
@@ -135,20 +147,28 @@ draft and every request much larger than the user intended."
   "History of pin targets chosen from `szum-pinboard-description'.
 Shared by every command that resolves a pin outside the draft buffer.")
 
-(defun szum-instruments--request-body (request target)
-  "Return the user instruction for REQUEST about goal pin TARGET.
+(defun szum-instruments--goal-fragment-names (targets)
+  "Return \"Goal fragment: 7.\" or \"Goal fragments: 3, 5.\" for TARGETS."
+  (if (= 1 (length targets))
+      (format "Goal fragment: %d." (car targets))
+    (format "Goal fragments: %s."
+            (mapconcat #'number-to-string targets ", "))))
 
-Naming the target id makes the selection effective when the draft carries
-several goals: the model is told which goal the request is about."
-  (pcase request
-    ('refine
-     (format "Request: refine. Goal fragment: %d. Decompose this goal into subgoals by introducing intermediate types and functions; a body you leave unimplemented is a hole written as szum-hole followed by a quoted description. Reply with hunks that edit only this goal fragment." target))
-    ('fill
-     (format "Request: fill. Goal fragment: %d. Replace every hole in this goal fragment with working code that satisfies its description. Reply with hunks that edit only this goal fragment." target))
-    ('consult
-     (format "Request: consult. Goal fragment: %d. Answer the question this goal fragment asks, using the persistent and context fragments as context. Reply with the answer only." target))
-    (_
-     (user-error "szum-instruments: unknown request %S" request))))
+(defun szum-instruments--request-body (request targets)
+  "Return the user instruction for REQUEST about goal pins TARGETS.
+
+TARGETS is a sorted list of goal pin ids; naming them makes the selection
+effective when the draft carries several goals."
+  (let ((names (szum-instruments--goal-fragment-names targets)))
+    (pcase request
+      ('refine
+       (format "Request: refine. %s Decompose each named goal into subgoals by introducing intermediate types and functions; a body you leave unimplemented is a hole written as szum-hole followed by a quoted description. Reply with hunks that edit only these goal fragments." names))
+      ('fill
+       (format "Request: fill. %s Replace every hole in each named goal fragment with working code that satisfies its description. Reply with hunks that edit only these goal fragments." names))
+      ('consult
+       (format "Request: consult. %s Answer the question each named goal fragment asks, using the persistent and context fragments as context. Reply with the answer only." names))
+      (_
+       (user-error "szum-instruments: unknown request %S" request)))))
 
 ;;; Board and pin resolution
 
@@ -209,6 +229,94 @@ unlike a buffer position, stays valid while the prompt is open."
                (szum-instruments--complete-target board))))
     (szum-instruments--pin-of-kind board id allowed)
     id))
+
+(defun szum-instruments--target-set (target)
+  "Return TARGET as a sorted, deduplicated list of goal pin ids.
+
+TARGET is a pin id or a list of pin ids; a single id becomes a one-element
+list."
+  (let ((ids (cond
+              ((integerp target) (list target))
+              ((consp target) (copy-sequence target))
+              (t (user-error "szum-instruments: invalid target %S" target)))))
+    (dolist (id ids)
+      (unless (integerp id)
+        (user-error "szum-instruments: invalid target %S" id)))
+    (sort (delete-dups ids) #'<)))
+
+(defun szum-instruments--goal-pins ()
+  "Return the goal pins of the current board, in rendering order."
+  (szum-pinboard-goals (szum-instruments--board)))
+
+(defun szum-instruments--fillable-goal-ids (ids)
+  "Return the goal IDS that have a hole, messaging the ones skipped.
+
+Signal a `user-error' when no goal is left to fill."
+  (let ((board (szum-instruments--board))
+        (kept nil))
+    (dolist (id ids)
+      (let ((pin (szum-pinboard-find board id)))
+        (if (and pin (szum-instruments--holes pin))
+            (push id kept)
+          (message "szum-fill: skipping goal pin %s: no holes" id))))
+    (setq kept (sort kept #'<))
+    (or kept
+        (user-error "szum-fill: no goal pin with a hole to fill"))))
+
+(defun szum-instruments--read-targets-multiple ()
+  "Return several goal pin ids chosen with `completing-read-multiple'.
+
+Labels come from `szum-pinboard-description' with commas replaced, so a
+description such as `f(a, b)' stays one completion candidate, and the
+label-to-id mapping is kept separately."
+  (let* ((pins (szum-instruments--goal-pins))
+         (table nil))
+    (unless pins
+      (user-error "szum-instruments: the pinboard has no goal pins"))
+    (let* ((labels
+            (mapcar
+             (lambda (pin)
+               (let ((label (replace-regexp-in-string
+                             "," ";" (szum-pinboard-description pin))))
+                 (while (assoc label table)
+                   (setq label (concat label " ")))
+                 (push (cons label (plist-get pin :id)) table)
+                 label))
+             pins))
+           (chosen (completing-read-multiple "Goals: " labels nil t nil
+                                             'szum-instruments-target-history)))
+      (unless chosen
+        (user-error "szum-instruments: no goal selected"))
+      (szum-instruments--target-set
+       (mapcar (lambda (label)
+                 (or (cdr (assoc label table))
+                     (user-error "szum-instruments: unknown goal selection %s"
+                                 label)))
+               chosen)))))
+
+(defun szum-instruments--read-targets (request)
+  "Return the target id list for REQUEST, honouring `current-prefix-arg'.
+
+Without a prefix the target is the single pin resolved at point in the draft
+or with completion.  `\[universal-argument]' names every goal pin; for a fill
+the goals without a hole are skipped with a message.  `\[universal-argument]
+\[universal-argument]' selects several goal pins with
+`completing-read-multiple'.  Resolve before prompting for a model: pin ids,
+unlike buffer positions, stay valid while the prompt is open."
+  (let ((prefix current-prefix-arg))
+    (cond
+     ((equal prefix '(4))
+      (let ((ids (mapcar (lambda (pin) (plist-get pin :id))
+                         (szum-instruments--goal-pins))))
+        (unless ids
+          (user-error "szum-instruments: the pinboard has no goal pins"))
+        (if (eq request 'fill)
+            (szum-instruments--fillable-goal-ids ids)
+          (szum-instruments--target-set ids))))
+     ((equal prefix '(16))
+      (szum-instruments--read-targets-multiple))
+     (t
+      (list (szum-instruments--target '(goal)))))))
 
 (defun szum-instruments--check-no-stale (board)
   "Signal a `user-error' naming the first stale pin of BOARD."
@@ -391,66 +499,76 @@ edit, so nothing in the workspace changes."
     (display-buffer buffer)
     (message "szum-consult: answer in *szum consult*")))
 
-(defun szum-instruments--apply-function (request render)
-  "Return the :apply function for REQUEST over RENDER.
+(defun szum-instruments--apply-function (request render targets)
+  "Return the :apply function for REQUEST over RENDER with TARGETS.
 
-A refine or fill reply is a patch validated against RENDER and applied to the
-goal buffers; a consult reply is prose shown in `*szum consult*'."
+TARGETS is the named goal id list.  A refine or fill reply is a patch
+validated against RENDER and applied to the goal buffers, and the validator
+refuses the whole reply when it hunks a goal outside TARGETS; a consult reply
+is prose shown in `*szum consult*'."
   (if (eq request 'consult)
       (lambda (reply) (szum-instruments--show-consult reply))
-    (lambda (reply) (szum-patch-apply-reply reply render))))
+    (lambda (reply) (szum-patch-apply-reply reply render targets))))
 
-(defun szum-instruments--validate (request target board)
-  "Validate REQUEST about goal pin TARGET on BOARD and return the pin.
+(defun szum-instruments--validate (request targets board)
+  "Validate REQUEST about goal pins TARGETS on BOARD and return the pins.
 
-Signal `user-error' before anything is rendered or sent: the pin must exist
-and be a goal, no pin may be stale, and a fill request needs at least one
-hole.  `szum-send' validates again, because the pinboard may have changed
-since the draft was prepared."
-  (let ((pin (szum-instruments--pin-of-kind board target '(goal))))
+TARGETS is a pin id or a list of them; it is normalised first.  Signal
+`user-error' before anything is rendered or sent when a named pin does not
+exist or is not a goal, when any pin on the board is stale, or when a named
+goal of a fill has no hole.  `szum-send' validates again, because the pinboard
+may have changed since the request was sent."
+  (let* ((targets (szum-instruments--target-set targets))
+         (pins (mapcar (lambda (target)
+                         (szum-instruments--pin-of-kind board target '(goal)))
+                       targets)))
     (szum-instruments--check-no-stale board)
-    (when (and (eq request 'fill)
-               (null (szum-instruments--holes pin)))
-      (user-error "szum-instruments: goal pin %d has no holes to fill"
-                  (plist-get pin :id)))
-    pin))
+    (when (eq request 'fill)
+      (dolist (pin pins)
+        (unless (szum-instruments--holes pin)
+          (user-error "szum-instruments: goal pin %d has no holes to fill"
+                      (plist-get pin :id)))))
+    pins))
 
 (defun szum-instruments--prepare (request target model)
-  "Validate REQUEST about goal pin TARGET and render it into the draft.
+  "Validate REQUEST about goal pins TARGET and render it into the draft.
 
-MODEL is stored with the request so it can be sent without prompting again.
-Return (RENDER . DRAFT): the render installed in the draft buffer and that
-buffer.  Do not send; `szum-instruments-send' and `szum-send' run the request
-after this."
+TARGET is a goal pin id or a list of them.  MODEL is stored with the request
+so it can be sent without prompting again.  Return (RENDER . DRAFT): the
+render installed in the draft buffer and that buffer.  Do not send;
+`szum-instruments-send' and `szum-send' run the request after this."
   (unless (memq request '(refine fill consult))
     (user-error "szum-instruments: unknown request %S" request))
-  (let ((board (szum-instruments--board)))
-    (szum-instruments--validate request target board)
+  (let* ((targets (szum-instruments--target-set target))
+         (board (szum-instruments--board)))
+    (szum-instruments--validate request targets board)
     (let* ((render (szum-draft-build board))
            (draft (szum-draft-show board)))
       (with-current-buffer draft
         (szum-draft-install render)
-        (setq szum-draft--request (cons request target)
+        (setq szum-draft--request (cons request targets)
               szum-draft--model model))
       (cons render draft))))
 
 (defun szum-instruments--run (request target model render)
-  "Run REQUEST about goal pin TARGET through MODEL with RENDER installed.
+  "Run REQUEST about goal pins TARGET through MODEL with RENDER installed.
 
-The current buffer must be the draft buffer, holding RENDER as its installed
-render.  Store the request, target and MODEL in the draft buffer-locals, then
-hand the task to `szum-transform-run'.  `refine' and `consult' request the
-model's highest reasoning level; `fill' requests none.
+TARGET is a goal pin id or a list of them.  The current buffer must be the
+draft buffer, holding RENDER as its installed render.  Store the request, the
+target list and MODEL in the draft buffer-locals, then hand the task to
+`szum-transform-run'.  `refine' and `consult' request the model's highest
+reasoning level; `fill' requests none.
 
 The runner owns the pending state, the stale guard, the result buffer and
 cancellation, so this function neither checks nor clears them.  The draft is
 read-only, so `buffer-read-only' is bound to nil around the runner call only:
 the reply is applied later, when the draft is read-only again."
-  (let* ((context (buffer-substring-no-properties (point-min) (point-max)))
+  (let* ((targets (szum-instruments--target-set target))
+         (context (buffer-substring-no-properties (point-min) (point-max)))
          (plan (szum-prompt-plan
                 :constitution szum-instruments-constitution
                 :context context
-                :body (szum-instruments--request-body request target)))
+                :body (szum-instruments--request-body request targets)))
          (spec (szum-llm-model-spec model))
          (spec (if (eq request 'fill)
                    spec
@@ -459,7 +577,7 @@ the reply is applied later, when the draft is read-only again."
                 spec (plist-get plan :user)
                 (if (eq request 'consult) 0.5 0.25)
                 (plist-get plan :system))))
-    (setq szum-draft--request (cons request target)
+    (setq szum-draft--request (cons request targets)
           szum-draft--model model)
     (let ((buffer-read-only nil))
       (szum-transform-run
@@ -468,15 +586,17 @@ the reply is applied later, when the draft is read-only again."
              :spec spec
              :system (plist-get plan :system)
              :user (plist-get plan :user)
-             :apply (szum-instruments--apply-function request render))))))
+             :apply (szum-instruments--apply-function request render
+                                                      targets))))))
 
 (defun szum-instruments-send (request target model)
-  "Prepare and immediately send REQUEST about goal pin TARGET through MODEL.
+  "Prepare and immediately send REQUEST about goal pins TARGET through MODEL.
 
-REQUEST is `refine', `fill' or `consult'; TARGET is a pin id and MODEL a model
-id from `szum-llm-models'.  This is the one-step form used by the interactive
-request commands, tests and programmatic callers: validate, render the draft,
-store the request and model, then run the request in the draft buffer.
+REQUEST is `refine', `fill' or `consult'; TARGET is a goal pin id or a list of
+them, and MODEL a model id from `szum-llm-models'.  This is the one-step form
+used by the interactive request commands, tests and programmatic callers:
+validate, render the draft, store the request, the target list and the model,
+then run the request in the draft buffer.
 
 Return nil immediately: the reply arrives asynchronously."
   (let ((installed (szum-instruments--prepare request target model)))
@@ -487,53 +607,64 @@ Return nil immediately: the reply arrives asynchronously."
 
 ;;;###autoload
 (defun szum-refine (target model)
-  "Refine goal pin TARGET into subgoals, asking MODEL for the hunks.
+  "Refine one or more goal pins into subgoals, asking MODEL for the hunks.
 
-The model may add intermediate types and functions; the bodies it leaves
-unimplemented are holes written as `szum-hole' plus a quoted description, so
-a later `szum-fill' has something to fill.  Runs at the model's highest
-reasoning level.
+TARGET is a goal pin id or a list of ids.  The model may add intermediate types
+and functions; the bodies it leaves unimplemented are holes written as
+`szum-hole' plus a quoted description, so a later `szum-fill' has something to
+fill.  Each named goal is refined independently and the definitions added
+belong inside that same goal.  Runs at the model's highest reasoning level.
 
-Interactively the goal is the pin at point in the draft, or one chosen with
-completion elsewhere, resolved before the model prompt.  The request does not
-change the draft, so the command validates the pinboard, renders the draft
-once more to include the latest pins, and sends at once.  The reply is applied
-to the goal buffers, never to the files on disk; `undo' rejects it."
+Interactively the request names the pin at point in the draft, or a pin chosen
+with completion elsewhere, resolved before the model prompt; with a prefix
+argument it names every goal pin, and with two prefix arguments it names
+several goals selected with completion.  The request does not change the
+draft, so the command validates the pinboard, renders the draft once more to
+include the latest pins, and sends at once.  The reply is applied to the goal
+buffers, never to the files on disk; `undo' rejects it."
   (interactive
-   (list (szum-instruments--target '(goal))
+   (list (szum-instruments--read-targets 'refine)
          (szum-llm-select-model)))
   (szum-instruments-send 'refine target model))
 
 ;;;###autoload
 (defun szum-fill (target model)
-  "Fill the holes of goal pin TARGET, asking MODEL for the hunks.
+  "Fill the holes of one or more goal pins, asking MODEL for the hunks.
 
-Signal a `user-error' before anything is rendered when the goal has no hole.
-No reasoning level is requested.
+TARGET is a goal pin id or a list of ids.  Every goal named explicitly must
+have a hole: otherwise the command signals a `user-error' naming the goal.  No
+reasoning level is requested.
 
-Interactively the goal is the pin at point in the draft, or one chosen with
-completion elsewhere, resolved before the model prompt.  The request does not
-change the draft, so the command validates the pinboard, renders the draft
-once more to include the latest pins, and sends at once.  The reply is applied
-to the goal buffers, never to the files on disk; `undo' rejects it."
+Interactively the request names the pin at point in the draft, or a pin chosen
+with completion elsewhere, resolved before the model prompt; with a prefix
+argument it names every goal with a hole, skipping the others with a message;
+with two prefix arguments it names several goals selected with completion,
+each of which must have a hole.  The request does not change the draft, so the
+command validates the pinboard, renders the draft once more to include the
+latest pins, and sends at once.  The reply is applied to the goal buffers,
+never to the files on disk; `undo' rejects it."
   (interactive
-   (list (szum-instruments--target '(goal))
+   (list (szum-instruments--read-targets 'fill)
          (szum-llm-select-model)))
   (szum-instruments-send 'fill target model))
 
 ;;;###autoload
 (defun szum-consult (target model)
-  "Ask MODEL the question in goal pin TARGET, with the other pins as context.
+  "Ask MODEL the question in one or more goal pins, with the other pins as context.
 
-The answer is shown in `*szum consult*' and nothing in the workspace changes.
-Runs at the model's highest reasoning level.
+TARGET is a goal pin id or a list of ids.  The answer is shown in
+`*szum consult*' and nothing in the workspace changes.  One prose section per
+named goal is requested, each headed `Goal fragment <id>:'; a single goal gets
+plain prose.  Runs at the model's highest reasoning level.
 
-Interactively the goal is the pin at point in the draft, or one chosen with
-completion elsewhere, resolved before the model prompt.  The request does not
-change the draft, so the command validates the pinboard, renders the draft
-once more to include the latest pins, and sends at once."
+Interactively the request names the pin at point in the draft, or a pin chosen
+with completion elsewhere, resolved before the model prompt; with a prefix
+argument it names every goal pin, and with two prefix arguments it names
+several goals selected with completion.  The request does not change the
+draft, so the command validates the pinboard, renders the draft once more to
+include the latest pins, and sends at once."
   (interactive
-   (list (szum-instruments--target '(goal))
+   (list (szum-instruments--read-targets 'consult)
          (szum-llm-select-model)))
   (szum-instruments-send 'consult target model))
 
@@ -542,15 +673,17 @@ once more to include the latest pins, and sends at once."
   "Retry or re-send the request stored in the draft buffer.
 
 `szum-refine', `szum-fill' and `szum-consult' send as soon as the target and
-model are settled, and store the request, its target pin and the model in the
-draft buffer.  This command repeats that request after a failure, after
-`szum-transform-cancel', or deliberately: it re-validates the stored target
+model are settled, and store the request, its named goal pins and the model in
+the draft buffer.  This command repeats that request after a failure, after
+`szum-transform-cancel', or deliberately: it re-validates every stored goal
 against the current pinboard -- the pinboard may have changed since the send --
-and rebuilds the draft from the current pins, then sends it.
+and rebuilds the draft from the current pins, then sends it.  A stored goal
+that no longer resolves signals a `user-error' naming it; the stored set is
+never silently shrunk.
 
 The pinboard is resolved from the draft, so the command can be called from any
 buffer and still targets the workspace the draft was built for.  The request,
-target and model stay stored after completion, so it can be used again.
+target list and model stay stored after completion, so it can be used again.
 `szum-transform-cancel' abandons a request in flight; a second send is refused
 while one runs."
   (interactive)

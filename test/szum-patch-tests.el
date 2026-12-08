@@ -108,5 +108,92 @@ text."
       (format "@@ szum hunk %d begin\n+zero\n" (plist-get pin :id)) render)
      (should (equal (szum-patch-tests--text buffer) "zero\nalpha\nbeta\n")))))
 
+(defun szum-patch-tests--with-pins (files function)
+  "Call FUNCTION with BUFFERS, BOARD, RENDER and PINS for a temporary workspace.
+
+FILES is a list of (NAME CONTENT REGIONS).  NAME is written with CONTENT in
+the workspace; each (BEG END) in REGIONS becomes a goal pin of that buffer,
+and nil REGIONS pins the whole file.  FUNCTION receives the visited buffers in
+FILES order, the pinboard, the render built from it and the pins in insertion
+order.  The buffers, the pinboard cache and the workspace are removed
+afterwards."
+  (let* ((workspace (file-name-as-directory
+                     (make-temp-file "szum-patch-tests-" t)))
+         (buffers nil)
+         (board nil))
+    (unwind-protect
+        (progn
+          (dolist (spec files)
+            (let* ((file (expand-file-name (nth 0 spec) workspace))
+                   (regions (nth 2 spec)))
+              (with-temp-file file
+                (insert (nth 1 spec)))
+              (let ((buffer (find-file-noselect file)))
+                (push buffer buffers)
+                (with-current-buffer buffer
+                  (setq board (or board (szum-pinboard-current)))
+                  (dolist (region (or regions
+                                      (list (list (point-min) (point-max)))))
+                    (szum-pinboard-add board 'goal (buffer-file-name)
+                                       (nth 0 region) (nth 1 region)))))))
+          (setq buffers (nreverse buffers))
+          (funcall function buffers board (szum-draft-build board)
+                   (szum-pinboard-pins board)))
+      (szum-patch-tests--cleanup workspace buffers))))
+
+(ert-deftest szum-patch-tests-target-set-restricts-goals ()
+  "A reply may edit only the goals the request names.
+
+With two goal pins and TARGETS naming one, a reply that edits both goals is a
+protocol violation and refuses the whole reply, leaving both buffers unchanged;
+a reply that edits only the named goal applies."
+  (szum-patch-tests--with-pins
+   '(("first.txt" "alpha\n" nil)
+     ("second.txt" "beta\n" nil))
+   (lambda (buffers _board render pins)
+     (let* ((first (nth 0 buffers))
+            (second (nth 1 buffers))
+            (first-id (plist-get (nth 0 pins) :id))
+            (second-id (plist-get (nth 1 pins) :id)))
+       (should-error
+        (szum-patch-apply-reply
+         (format (concat "@@ szum hunk %d\n-alpha\n+ALPHA\n"
+                         "@@ szum hunk %d\n-beta\n+BETA\n")
+                 first-id second-id)
+         render (list first-id))
+        :type 'error)
+       (should (equal (szum-patch-tests--text first) "alpha\n"))
+       (should (equal (szum-patch-tests--text second) "beta\n"))
+       (should-not (buffer-modified-p first))
+       (should-not (buffer-modified-p second))
+       (szum-patch-apply-reply
+        (format "@@ szum hunk %d\n-alpha\n+ALPHA\n" first-id)
+        render (list first-id))
+       (should (equal (szum-patch-tests--text first) "ALPHA\n"))
+       (should (equal (szum-patch-tests--text second) "beta\n"))))))
+
+(ert-deftest szum-patch-tests-adjacent-pin-insertions-refused ()
+  "Equal-position insertions from two goals refuse the whole reply.
+
+An end hunk on a goal ends exactly where the next goal begins, so a begin hunk
+on that next goal inserts at the same position.  The order of the two
+insertions would depend on hunk numbers and one goal's re-read span would
+absorb the other goal's text, so the reply is refused before any edit."
+  (szum-patch-tests--with-pins
+   '(("adjacent.txt" "alpha\nbeta\n" ((1 7) (7 12))))
+   (lambda (buffers _board render pins)
+     (let ((buffer (car buffers))
+           (first-id (plist-get (nth 0 pins) :id))
+           (second-id (plist-get (nth 1 pins) :id)))
+       (should-error
+        (szum-patch-apply-reply
+         (format (concat "@@ szum hunk %d end\n+tail\n"
+                         "@@ szum hunk %d begin\n+head\n")
+                 first-id second-id)
+         render)
+        :type 'error)
+       (should (equal (szum-patch-tests--text buffer) "alpha\nbeta\n"))
+       (should-not (buffer-modified-p buffer))))))
+
 (provide 'szum-patch-tests)
 ;;; szum-patch-tests.el ends here

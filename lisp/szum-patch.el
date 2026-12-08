@@ -538,13 +538,67 @@ start, and an end hunk and a hunk ending at the fragment end do not overlap."
                (plist-get (plist-get plan :hunk) :number) id))
       (setq previous plan))))
 
-(defun szum-patch--validate-pin (id hunks fragments render)
+(defun szum-patch--check-cross-pin-overlap (plans)
+  "Signal when the validated PLANs of different pins can claim the same text.
+
+Each hunk is line-aligned inside its own pin, so pins that do not overlap
+normally touch disjoint text.  Two cases still interfere in one buffer: plans
+whose spans overlap (a pinboard with overlapping pins, which the applier must
+not rely on), and empty insertions at the same position from different pins,
+such as an end hunk on goal A exactly where a begin hunk on goal B starts.
+The order of such insertions would depend on hunk numbers, and one pin's
+re-read span would absorb the other pin's text.  Refuse both, so the whole
+reply is rejected before any buffer is edited."
+  (dolist (buffer (delete-dups (mapcar (lambda (plan) (plist-get plan :buffer))
+                                       plans)))
+    (let (records)
+      (dolist (plan plans)
+        (when (eq (plist-get plan :buffer) buffer)
+          (dolist (hunk (plist-get plan :hunks))
+            (push (list (plist-get hunk :start-pos)
+                        (plist-get hunk :end-pos)
+                        (plist-get plan :id)
+                        (plist-get (plist-get hunk :hunk) :number))
+                  records))))
+      (setq records (nreverse records))
+      (let ((rest records))
+        (while rest
+          (dolist (other (cdr rest))
+            (let* ((one (car rest))
+                   (one-start (nth 0 one))
+                   (one-end (nth 1 one))
+                   (other-start (nth 0 other))
+                   (other-end (nth 1 other))
+                   (one-pin (nth 2 one))
+                   (other-pin (nth 2 other)))
+              (unless (equal one-pin other-pin)
+                (cond
+                 ((and (< one-start one-end)
+                       (< other-start other-end)
+                       (< one-start other-end)
+                       (< other-start one-end))
+                  (error
+                   "szum-patch: hunk %d of goal %d and hunk %d of goal %d overlap in buffer %s"
+                   (nth 3 one) one-pin (nth 3 other) other-pin
+                   (buffer-name buffer)))
+                 ((and (= one-start one-end)
+                       (= other-start other-end)
+                       (= one-start other-start))
+                  (error
+                   "szum-patch: hunk %d of goal %d and hunk %d of goal %d insert at the same position in buffer %s"
+                   (nth 3 one) one-pin (nth 3 other) other-pin
+                   (buffer-name buffer)))))))
+          (setq rest (cdr rest)))))))
+
+(defun szum-patch--validate-pin (id hunks fragments render targets)
   "Validate every HUNK of fragment ID against FRAGMENTS and RENDER.
 
 HUNKS is the list of parsed hunks naming ID, FRAGMENTS the render record's
-fragments.  Signal when the fragment is unknown, is read-only, is stale, does
-not match a hunk exactly once, or when its hunks overlap.  Return the pin plan
-that the application phase uses, with the validated hunk plans."
+fragments.  TARGETS is the request's goal pin id list, or nil to accept any
+goal.  Signal when the fragment is unknown, is not a goal, is a goal outside
+TARGETS, is stale, does not match a hunk exactly once, or when its hunks
+overlap.  Return the pin plan that the application phase uses, with the
+validated hunk plans."
   (let* ((board (szum-draft-render-board render))
          (fragment (seq-find (lambda (candidate)
                                (equal (plist-get candidate :pin) id))
@@ -562,6 +616,10 @@ that the application phase uses, with the validated hunk plans."
                   'goal)
         (error "szum-patch: hunk %d edits read-only fragment %d"
                (plist-get first-hunk :number) id))
+      (when (and targets (not (memql id targets)))
+        (error
+         "szum-patch: hunk %d edits goal %d, which the request does not name"
+         (plist-get first-hunk :number) id))
       (let* ((buffer (szum-patch--live-buffer pin))
              (text (plist-get pin :text))
              (position (plist-get pin :pos))
@@ -586,13 +644,15 @@ that the application phase uses, with the validated hunk plans."
               :hunks plans
               :delta delta)))))
 
-(defun szum-patch--validate (hunks render)
+(defun szum-patch--validate (hunks render &optional targets)
   "Validate HUNKS against RENDER and return the plans of the goal pins.
 
 Every reply hunk is checked before anything is edited: the pin must exist in
-the render, must be a goal, must still match its live buffer, must match the
-reply exactly once, and the hunks of one pin must not overlap.  A violation
-anywhere refuses the whole reply."
+the render, must be a goal, must be one of TARGETS when that list is non-nil,
+must still match its live buffer, must match the reply exactly once, and the
+hunks of one pin must not overlap.  Hunks of different pins in one buffer must
+not overlap or insert at the same position.  A violation anywhere refuses the
+whole reply."
   (let ((fragments (szum-draft-render-fragments render))
         (plans nil))
     (dolist (id (seq-uniq (mapcar (lambda (hunk) (plist-get hunk :pin))
@@ -600,9 +660,11 @@ anywhere refuses the whole reply."
       (let ((pin-hunks (seq-filter (lambda (hunk)
                                      (equal (plist-get hunk :pin) id))
                                    hunks)))
-        (push (szum-patch--validate-pin id pin-hunks fragments render)
+        (push (szum-patch--validate-pin id pin-hunks fragments render targets)
               plans)))
-    (nreverse plans)))
+    (let ((plans (nreverse plans)))
+      (szum-patch--check-cross-pin-overlap plans)
+      plans)))
 
 ;;; Application
 
@@ -794,12 +856,15 @@ adjusted pins; the board and its pins have already been saved."
       (with-current-buffer draft
         (szum-draft-install (szum-draft-build board))))))
 
-(defun szum-patch-apply-reply (reply render)
+(defun szum-patch-apply-reply (reply render &optional targets)
   "Apply REPLY, a hunks-only patch, to the goal fragments of RENDER.
 
-RENDER is the `szum-draft-render' the request was built from.  REPLY may be
-wrapped in one Markdown code fence; anything else must be, line by line,
-either a hunk header
+RENDER is the `szum-draft-render' the request was built from.  TARGETS, when
+non-nil, is the list of goal pin ids the request names: a hunk that names any
+other goal is a protocol violation and refuses the whole reply.  TARGETS nil
+keeps the default of accepting any goal in RENDER.  REPLY may be wrapped in
+one Markdown code fence; anything else must be, line by line, either a hunk
+header
 
   @@ szum hunk ID
   @@ szum hunk ID begin
@@ -812,10 +877,12 @@ beginning or end; every other hunk must contain context or removed lines and
 match exactly one line-aligned run of the fragment.
 
 Validation comes first and edits nothing: it parses the reply, checks that
-every named fragment exists in RENDER and is a goal, re-resolves each goal
-against its live buffer and refuses a stale one, matches the hunks, refuses
-overlapping hunks of one fragment, and checks that every target buffer is
-writable.  Only then is the validated reply applied, through
+every named fragment exists in RENDER, is a goal and, when TARGETS is non-nil,
+is named by the request, re-resolves each goal against its live buffer and
+refuses a stale one, matches the hunks, refuses overlapping hunks of one
+fragment, refuses hunks of different fragments in one buffer that overlap or
+insert at the same position, and checks that every target buffer is writable.
+Only then is the validated reply applied, through
 `szum-transform-replace-spans': one atomic call per buffer, so a single undo
 restores a buffer and a validation failure leaves every buffer untouched.
 
@@ -832,7 +899,7 @@ The board is saved, and a draft for BOARD is rebuilt when one exists.
 Return nil on success.  Signal a plain `error', never `user-error', for every
 protocol violation: the model is at fault, not the user."
   (let* ((hunks (szum-patch--parse reply))
-         (plans (szum-patch--validate hunks render))
+         (plans (szum-patch--validate hunks render targets))
          (groups (szum-patch--collect-edits plans)))
     (szum-patch--check-writable groups)
     (dolist (group groups)

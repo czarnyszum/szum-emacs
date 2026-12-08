@@ -431,17 +431,20 @@ the remembered position and the pin follows it. A pin whose text is gone is
 reported stale and kept, and a request is refused while any pin is stale.
 Persistent pins are saved in `.szum/pinboard.eld` in the workspace and come
 first in every draft; context pins follow, then the goals. Persistent and
-context pins are read-only; only goal pins may be changed by the model.
+context pins are read-only; of the goal pins, only the ones a request names may
+be changed by the model.
 
 - `M-x szum-insert-goal` — pin the fragment at point as a goal.
 - `M-x szum-pin-region` — pin the fragment at point as read-only context.
 - `M-x szum-pin-context` — pin it as persistent read-only context.
 - `M-x szum-remove-goal` — remove a goal pin.
 - `M-x szum-unpin` — remove a context or persistent pin.
-- `M-x szum-refine` — decompose a goal into subgoals, adding intermediate
-  types and functions; the bodies it leaves unimplemented become holes.
-- `M-x szum-fill` — fill the holes of a goal with working code.
-- `M-x szum-consult` — answer the question a goal asks, without editing.
+- `M-x szum-refine` — decompose one or more goals into subgoals, adding
+  intermediate types and functions; the bodies it leaves unimplemented become
+  holes.
+- `M-x szum-fill` — fill the holes of one or more goals with working code.
+- `M-x szum-consult` — answer the question in one or more goals, without
+  editing.
 - `M-x szum-send` — retry or deliberately re-send the request stored in the
   draft.
 
@@ -451,29 +454,45 @@ the draft is a live view of the pins. They take the active region, else the
 `defun` at point, else the whole buffer when
 `szum-instruments-whole-buffer-when-empty` is non-nil.
 
-`refine`, `fill` and `consult` change no pins, so they need no review step:
-they resolve their target — the pin at point in the draft, or a pin chosen with
-completion elsewhere — and then prompt for a model, so a wrong target costs no
-model prompt. They validate the pinboard, render the draft once more to include
-pin changes since the last render, and send at once. `refine` and `consult`
-ask for the model's highest reasoning level; `fill` requests none. A goal
-written by `refine` marks an unimplemented body with `szum-hole` followed by a
-quoted description on the same line, and the per-major-mode tokens in
+`refine`, `fill` and `consult` change no pins, so they need no review step,
+and one request may name several goals. They resolve the target before
+prompting for a model, so a wrong target costs no model prompt: without a
+prefix argument the target is the pin at point in the draft, or a pin chosen
+with completion elsewhere; `C-u` names every goal pin; `C-u C-u` selects
+several goal pins with completion, with descriptions kept comma-free so a
+fragment such as `f(a, b)` stays one candidate. The command then validates the
+pinboard, renders the draft once more to include pin changes since the last
+render, and sends at once; the request lists the named ids in ascending order.
+
+A fill is strict about the goals it names: every named goal must have a hole,
+and a goal without one is reported by id instead of being filled. With `C-u`
+the goals without a hole are skipped with a message, and the command refuses
+only when no goal with a hole remains. `refine` and `consult` ask for the
+model's highest reasoning level; `fill` requests none. A goal written by
+`refine` marks an unimplemented body with `szum-hole` followed by a quoted
+description on the same line, and the per-major-mode tokens in
 `szum-hole-tokens` (Haskell's `undefined`, Rust's `todo!()`, and so on) are
-holes too; `fill` refuses a goal without one before anything is rendered.
+holes too. Each named goal is refined independently and the definitions added
+belong inside that goal; a helper two goals need goes in the first named goal
+that needs it. A consult answer has one prose section per named goal, each
+headed `Goal fragment <id>:`, and a single goal gets plain prose.
 
 The draft buffer is read-only, and its fragment headers are buttons that jump
 to the pinned text. `g` rebuilds the draft from the pinboard and `q` buries it.
 `szum-send` re-validates the stored request against the current pinboard,
 rebuilds the draft and sends: use it to retry after a failure or a cancellation,
 or to re-send deliberately. The request, target and model stay stored after a
-send. A reply is validated against the render record before anything is
-written: the model answers with hunks that edit goal fragments, and a hunk in a
-read-only pin, an unknown pin or a malformed line makes the whole reply
-unusable. A `refine` or `fill` reply is applied to the source buffers, never to
-the files on disk; a `consult` answer is shown in `*szum consult*`. A second
-send is refused while one is in flight; cancel the first with
-`szum-transform-cancel` to send again.
+send. A reply is validated against the render record and the named goal set
+before anything is written: the model answers with hunks that edit named goal
+fragments, and a hunk in a read-only pin, an unknown pin, a goal the request
+does not name or a malformed line makes the whole reply unusable. A `refine` or
+`fill` reply is applied to the source buffers, never to the files on disk; a
+`consult` answer is shown in `*szum consult*`. A second send is refused while
+one is in flight; cancel the first with `szum-transform-cancel` to send again.
+
+`szum-instruments-constitution` is sent verbatim: a value saved before
+multi-goal support keeps its old wording and will not describe the named-goal
+rules, so reset or update it after upgrading.
 
 ## What the model is asked to do
 
@@ -563,9 +582,9 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 - An instrument reply edits buffers, never files: the edited buffers stay
   modified and unsaved until saved by hand, and one `undo` rejects the change.
   The whole reply is validated against the render record before any buffer is
-  written, so a hunk in a read-only fragment, an unknown fragment id or a
-  malformed line leaves every buffer untouched and shows the reply in
-  `*szum-transform result*` instead.
+  written, so a hunk in a read-only fragment, an unknown fragment id, a goal
+  the request does not name or a malformed line leaves every buffer untouched
+  and shows the reply in `*szum-transform result*` instead.
 - A non-2xx response leaves the buffer untouched and reports the provider's
   error message.
 - Every reply is classified as complete, truncated, refused, stopped or
@@ -638,18 +657,20 @@ make smoke     # one optional live request, never part of make test
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
 its own test file and needs no registration. `test/szum-test-helpers.el`
 holds shared fixtures and is deliberately not a suite: the runner matches
-only `szum-*-tests.el`. The suite runs 208 tests (62 llm, 11 prompt, 42
-transform, 51 comments, 32 text, 8 instruments, 2 patch) and covers payloads and
-headers for both wire formats, reasoning payloads per format, response
+only `szum-*-tests.el`. The suite runs 211 tests (62 llm, 11 prompt, 42
+transform, 51 comments, 32 text, 9 instruments, 4 patch) and covers payloads
+and headers for both wire formats, reasoning payloads per format, response
 classification, error reporting, token estimates and the request-budget
 arithmetic, Markdown-fence stripping, secret resolution, prompt assembly, the
 transform runner (span markers, stale answers, cancellations, edge whitespace,
 atomic apply, the wholesale path), both comment and text commands end to end
-with a stubbed transport, and the instruments: deterministic draft rendering,
-pin re-anchoring and staleness, whole-reply refusal on a read-only fragment,
+with a stubbed transport, the patch applier (malformed replies, out-of-set
+hunks, boundary hunks, the final empty context line and mid-line begin
+insertion), and the instruments: deterministic draft rendering, pin
+re-anchoring and staleness, whole-reply refusal on a read-only fragment,
 buffer-not-file application, hole detection, the in-flight send guard, the
-fill pre-flight hole check, and the patch applier's final empty context line
-and mid-line begin insertion.
+fill pre-flight hole check, and the `C-u` all-goals fill that keeps only the
+hole-bearing goals.
 
 `make smoke` makes one real request with the configured credential and checks
 that the answer comes back `:complete`. It is manual and optional, never part
