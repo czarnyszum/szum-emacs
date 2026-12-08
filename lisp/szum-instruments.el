@@ -11,11 +11,12 @@
 ;; The user-facing instruments of the pinboard subsystem.  The user pins
 ;; fragments of the workspace on the pinboard: persistent and context
 ;; fragments are read-only context, goal fragments are the code the model may
-;; change.  Every instrument call renders the whole pinboard into the draft
-;; buffer; `refine', `fill' and `consult' stop there so the draft can be
-;; reviewed, and `szum-send' sends it.  The model answers with hunks, and the
-;; reply is validated against the render record and applied to the source
-;; buffers, never to files.
+;; change.  The draft belongs to the pinboard lifecycle: every pin command
+;; renders and shows it, creating it on the first one, so the draft is a live
+;; view of the pins.  `refine', `fill' and `consult' do not change the draft;
+;; they render it once more and send at once.  The model answers with hunks,
+;; and the reply is validated against the render record and applied to the
+;; source buffers, never to files.
 ;;
 ;; This file owns the nine commands and the backend between them and the
 ;; shared modules: `szum-pinboard' stores the pins, `szum-draft' renders the
@@ -219,28 +220,28 @@ unlike a buffer position, stays valid while the prompt is open."
          (plist-get pin :id) (plist-get pin :kind) stale)))))
 
 (defun szum-instruments--refresh-draft (board)
-  "Re-render BOARD into the draft buffer when one already exists.
+  "Render BOARD into the draft buffer and show it.
 
-A pin change must be visible in the draft at once, and rebuilding it moves the
-draft's modification tick, so a reply still in flight is discarded by the
-runner's stale guard instead of being applied to a pinboard the user has just
-changed.  A draft that has never been shown stays absent.
+Every pin command refreshes the live draft, and the first one creates it.  A
+rebuild moves the draft's modification tick, so a reply still in flight is
+discarded by the runner's stale guard instead of being applied to a pinboard
+the user has just changed.
 
 When BOARD belongs to another workspace than the draft currently shows, the
 stored request and model are dropped: the target pin id was resolved in the
-old workspace and means something else in the new one, so a resend must fail
+old workspace and means something else in the new one, so a send must fail
 rather than send about the wrong pin."
   (let ((buffer (get-buffer szum-draft-buffer-name)))
     (when buffer
-      (with-current-buffer buffer
-        (let ((workspace (szum-pinboard-workspace board)))
-          (when workspace
-            (unless (equal workspace szum-draft--workspace)
-              (setq szum-draft--request nil
-                    szum-draft--model nil))
-            (setq-local szum-draft--workspace workspace)
-            (setq default-directory workspace)))
-        (szum-draft-install (szum-draft-build board))))))
+      (let ((workspace (szum-pinboard-workspace board)))
+        (when (and workspace
+                   (not (equal workspace
+                               (buffer-local-value 'szum-draft--workspace
+                                                   buffer))))
+          (with-current-buffer buffer
+            (setq szum-draft--request nil
+                  szum-draft--model nil))))))
+  (szum-draft-show board))
 
 ;;; Fragment capture
 
@@ -417,9 +418,10 @@ since the draft was prepared."
 (defun szum-instruments--prepare (request target model)
   "Validate REQUEST about goal pin TARGET and render it into the draft.
 
-MODEL is stored with the request so that `szum-send' can send it without
-prompting again.  Return (RENDER . DRAFT): the render installed in the draft
-buffer and that buffer.  Do not send; the draft is the preview."
+MODEL is stored with the request so it can be sent without prompting again.
+Return (RENDER . DRAFT): the render installed in the draft buffer and that
+buffer.  Do not send; `szum-instruments-send' and `szum-send' run the request
+after this."
   (unless (memq request '(refine fill consult))
     (user-error "szum-instruments: unknown request %S" request))
   (let ((board (szum-instruments--board)))
@@ -468,20 +470,13 @@ the reply is applied later, when the draft is read-only again."
              :user (plist-get plan :user)
              :apply (szum-instruments--apply-function request render))))))
 
-(defun szum-instruments--preview (request target model)
-  "Prepare REQUEST about goal pin TARGET for MODEL and tell the user to send.
-Nothing is sent: the draft is rendered and left for review."
-  (szum-instruments--prepare request target model)
-  (message "szum-%s: draft ready; M-x szum-send to send" request))
-
 (defun szum-instruments-send (request target model)
   "Prepare and immediately send REQUEST about goal pin TARGET through MODEL.
 
 REQUEST is `refine', `fill' or `consult'; TARGET is a pin id and MODEL a model
-id from `szum-llm-models'.  This is the one-step form for programmatic callers
-and tests: validate, render the draft, store the request and model, then run
-the request in the draft buffer.  The interactive commands prepare the draft
-only, so the user can review it before sending.
+id from `szum-llm-models'.  This is the one-step form used by the interactive
+request commands, tests and programmatic callers: validate, render the draft,
+store the request and model, then run the request in the draft buffer.
 
 Return nil immediately: the reply arrives asynchronously."
   (let ((installed (szum-instruments--prepare request target model)))
@@ -492,7 +487,7 @@ Return nil immediately: the reply arrives asynchronously."
 
 ;;;###autoload
 (defun szum-refine (target model)
-  "Refine goal pin TARGET into subgoals, preparing it for MODEL.
+  "Refine goal pin TARGET into subgoals, asking MODEL for the hunks.
 
 The model may add intermediate types and functions; the bodies it leaves
 unimplemented are holes written as `szum-hole' plus a quoted description, so
@@ -500,64 +495,64 @@ a later `szum-fill' has something to fill.  Runs at the model's highest
 reasoning level.
 
 Interactively the goal is the pin at point in the draft, or one chosen with
-completion elsewhere, resolved before the model prompt.  The command validates
-the pinboard and renders the draft, then stops: review the draft and run
-`szum-send' to send it.  The reply is applied to the goal buffers, never to the
-files on disk; `undo' rejects it."
+completion elsewhere, resolved before the model prompt.  The request does not
+change the draft, so the command validates the pinboard, renders the draft
+once more to include the latest pins, and sends at once.  The reply is applied
+to the goal buffers, never to the files on disk; `undo' rejects it."
   (interactive
    (list (szum-instruments--target '(goal))
          (szum-llm-select-model)))
-  (szum-instruments--preview 'refine target model))
+  (szum-instruments-send 'refine target model))
 
 ;;;###autoload
 (defun szum-fill (target model)
-  "Prepare a fill of the holes of goal pin TARGET for MODEL.
+  "Fill the holes of goal pin TARGET, asking MODEL for the hunks.
 
 Signal a `user-error' before anything is rendered when the goal has no hole.
 No reasoning level is requested.
 
 Interactively the goal is the pin at point in the draft, or one chosen with
-completion elsewhere, resolved before the model prompt.  The command validates
-the pinboard and renders the draft, then stops: review the draft and run
-`szum-send' to send it.  The reply is applied to the goal buffers, never to the
-files on disk; `undo' rejects it."
+completion elsewhere, resolved before the model prompt.  The request does not
+change the draft, so the command validates the pinboard, renders the draft
+once more to include the latest pins, and sends at once.  The reply is applied
+to the goal buffers, never to the files on disk; `undo' rejects it."
   (interactive
    (list (szum-instruments--target '(goal))
          (szum-llm-select-model)))
-  (szum-instruments--preview 'fill target model))
+  (szum-instruments-send 'fill target model))
 
 ;;;###autoload
 (defun szum-consult (target model)
-  "Prepare a consultation about goal pin TARGET for MODEL.
+  "Ask MODEL the question in goal pin TARGET, with the other pins as context.
 
-The model is asked the question the goal states, with the other pins as
-context; the answer is shown in `*szum consult*' and nothing in the workspace
-changes.  Runs at the model's highest reasoning level.
+The answer is shown in `*szum consult*' and nothing in the workspace changes.
+Runs at the model's highest reasoning level.
 
 Interactively the goal is the pin at point in the draft, or one chosen with
-completion elsewhere, resolved before the model prompt.  The command validates
-the pinboard and renders the draft, then stops: review the draft and run
-`szum-send' to send it."
+completion elsewhere, resolved before the model prompt.  The request does not
+change the draft, so the command validates the pinboard, renders the draft
+once more to include the latest pins, and sends at once."
   (interactive
    (list (szum-instruments--target '(goal))
          (szum-llm-select-model)))
-  (szum-instruments--preview 'consult target model))
+  (szum-instruments-send 'consult target model))
 
 ;;;###autoload
 (defun szum-send ()
-  "Send the request prepared in the draft buffer.
+  "Retry or re-send the request stored in the draft buffer.
 
-`szum-refine', `szum-fill' and `szum-consult' store the request, its target
-pin and the model in the draft buffer and leave the draft for review.  This
-command re-validates that target against the current pinboard -- the pinboard
-may have changed since the draft was prepared -- and re-renders the draft from
-the current pins, then sends it.
+`szum-refine', `szum-fill' and `szum-consult' send as soon as the target and
+model are settled, and store the request, its target pin and the model in the
+draft buffer.  This command repeats that request after a failure, after
+`szum-transform-cancel', or deliberately: it re-validates the stored target
+against the current pinboard -- the pinboard may have changed since the send --
+and rebuilds the draft from the current pins, then sends it.
 
 The pinboard is resolved from the draft, so the command can be called from any
 buffer and still targets the workspace the draft was built for.  The request,
-target and model stay stored after completion, so a failed or cancelled
-request can be sent again.  `szum-transform-cancel' abandons a request in
-flight; a second send is refused while one runs."
+target and model stay stored after completion, so it can be used again.
+`szum-transform-cancel' abandons a request in flight; a second send is refused
+while one runs."
   (interactive)
   (let* ((draft (get-buffer szum-draft-buffer-name))
          (stored (and draft

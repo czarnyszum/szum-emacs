@@ -409,37 +409,40 @@ the wrong workspace is visible instead of being silently accepted."
 ;;; Sending
 
 (ert-deftest szum-instruments-test-send-in-flight-guard ()
-  ;; A request command only prepares: it shows the draft, stores the
-  ;; request/model and sends nothing.  `szum-send' sends it; while it is in
-  ;; flight a second send is refused, and cancelling permits a new send.
+  ;; The draft belongs to the pinboard lifecycle: the first pin command
+  ;; creates and shows it.  `szum-refine' then sends at once; while it is in
+  ;; flight a second send is refused, and after cancelling `szum-send' retries
+  ;; the stored request.
   (szum-instruments-tests--with-workspace
       '(("main.el" . "DEFINE goal body\n"))
     (let ((buffer (szum-instruments-tests--open)))
       (unwind-protect
           (with-current-buffer buffer
-            (let ((goal (szum-instruments-tests--add-pin 'goal 1)))
-              (szum-instruments-tests--with-transport
-               (szum-instruments-tests--capturing-transport)
-               ;; The command prepares a preview and sends nothing.
+            (szum-instruments-tests--with-transport
+             (szum-instruments-tests--capturing-transport)
+             ;; The first pin command creates and shows the live draft.
+             (szum-test-activate-region
+              (car (szum-instruments-tests--line-bounds 1))
+              (cdr (szum-instruments-tests--line-bounds 1)))
+             (call-interactively #'szum-insert-goal)
+             (let ((draft (szum-instruments-tests--draft)))
+               (should draft)
+               (with-current-buffer draft
+                 (should (string-match-p "@@ szum fragment 1 goal"
+                                         (buffer-string)))))
+             (let ((goal (car (szum-pinboard-goals (szum-pinboard-current)))))
+               (should goal)
+               ;; The request command sends at once, after target and model.
                (szum-refine (plist-get goal :id) "opus-5.5")
-               (should (= 0 szum-test-transport-count))
+               (should (= 1 szum-test-transport-count))
                (let ((draft (szum-instruments-tests--draft)))
-                 (should draft)
-                 (with-current-buffer draft
-                   (should (string-match-p "@@ szum fragment 1 goal"
-                                           (buffer-string))))
+                 (should (equal (buffer-local-value 'szum-transform--pending
+                                                    draft)
+                                "szum-refine"))
                  (should (equal (buffer-local-value 'szum-draft--request draft)
                                 (cons 'refine (plist-get goal :id))))
                  (should (equal (buffer-local-value 'szum-draft--model draft)
                                 "opus-5.5"))
-                 (should-not (buffer-local-value 'szum-transform--pending
-                                                 draft))
-                 ;; szum-send sends the prepared request.
-                 (szum-send)
-                 (should (= 1 szum-test-transport-count))
-                 (should (equal (buffer-local-value 'szum-transform--pending
-                                                    draft)
-                                "szum-refine"))
                  ;; A second send is refused while one is in flight.
                  (should-error (szum-send) :type 'user-error)
                  (should (= 1 szum-test-transport-count))
@@ -447,7 +450,7 @@ the wrong workspace is visible instead of being silently accepted."
                    (szum-transform-cancel))
                  (should-not (buffer-local-value 'szum-transform--pending
                                                  draft))
-                 ;; The cancelled request no longer blocks a new one.
+                 ;; After cancellation szum-send retries the stored request.
                  (szum-send)
                  (should (= 2 szum-test-transport-count))
                  (should (equal (buffer-local-value 'szum-transform--pending
