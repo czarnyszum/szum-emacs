@@ -222,9 +222,9 @@ the wrong workspace is visible instead of being silently accepted."
 
 (ert-deftest szum-instruments-test-goal-fragments-highlighted ()
   ;; Goal fragments are the fragments the model may change, so the draft
-  ;; highlights them and leaves context fragments unhighlighted.  The face is
-  ;; a text property only: the rendered characters and the recorded tick stay
-  ;; those of the built rendering.
+  ;; highlights their header lines and leaves their bodies and every context
+  ;; fragment unhighlighted.  The face is a text property only: the rendered
+  ;; characters and the recorded tick stay those of the built rendering.
   (szum-instruments-tests--with-workspace
       '(("main.el" . "CONTEXT read-only\nGOAL changeable\n"))
     (let ((buffer (szum-instruments-tests--open)))
@@ -243,18 +243,21 @@ the wrong workspace is visible instead of being silently accepted."
                                      fragments)))
               (with-temp-buffer
                 (szum-draft-install render)
+                ;; The goal header line carries the face, its body does not.
                 (should (szum-instruments-tests--has-face-p
                          (plist-get goal :begin) 'szum-draft-goal))
                 (should (szum-instruments-tests--has-face-p
                          (+ 2 (plist-get goal :begin)) 'szum-draft-goal))
                 (goto-char (plist-get goal :begin))
                 (should (search-forward "GOAL changeable" nil t))
-                (should (szum-instruments-tests--has-face-p
-                         (match-beginning 0) 'szum-draft-goal))
+                (should-not (szum-instruments-tests--has-face-p
+                             (match-beginning 0) 'szum-draft-goal))
+                (should-not (szum-instruments-tests--has-face-p
+                             (1- (plist-get goal :end)) 'szum-draft-goal))
                 ;; The header keeps its button and pin data.
                 (should (eq 'szum-draft-pin
                             (button-type (button-at (plist-get goal :begin)))))
-                ;; The context fragment is untouched.
+                ;; The context fragment is untouched, header and body.
                 (should-not (szum-instruments-tests--has-face-p
                              (plist-get context :begin) 'szum-draft-goal))
                 (goto-char (plist-get context :begin))

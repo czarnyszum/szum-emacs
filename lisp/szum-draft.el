@@ -19,8 +19,8 @@
 ;; writes the built text into the current buffer, `szum-draft-show' does both
 ;; and displays the draft buffer, and `szum-draft-mode' re-renders with `g',
 ;; buries with `q', and turns every fragment header line into a button that
-;; jumps to the pinned source.  Goal fragments — the ones the model may change
-;; — are highlighted with `szum-draft-goal'.
+;; jumps to the pinned source.  The header line of a goal fragment — the
+;; fragments the model may change — is highlighted with `szum-draft-goal'.
 
 ;;; Code:
 
@@ -211,9 +211,10 @@ success RENDER is stored in `szum-draft--render' and its TICK is set to the
 buffer's `buffer-chars-modified-tick', so a later hand edit is
 distinguishable from a fresh render.  Point is kept when it still fits.
 
-A goal fragment gets the `szum-draft-goal' face over its whole region, header
-line included, after its header button is made so both survive; face
-properties change no characters, so they do not move the recorded tick."
+A goal fragment's header line gets the `szum-draft-goal' face, so goal
+fragments stand out while their body keeps the default face.  The face is
+added after the header button is made so both survive; face properties change
+no characters, so they do not move the recorded tick."
   (let ((board (szum-draft-render-board render))
         (fragments (szum-draft-render-fragments render))
         (position (point))
@@ -228,10 +229,12 @@ properties change no characters, so they do not move the recorded tick."
           (insert-text-button (szum-draft--fragment-header board fragment)
                               :type 'szum-draft-pin
                               :pin (plist-get fragment :pin))
-          (insert "\n")
-          (insert (or (plist-get fragment :text) ""))
+          ;; Point is still at the header's end, so the region is the header
+          ;; line only; the body keeps the default face.
           (when (eq (plist-get fragment :kind) 'goal)
-            (add-face-text-property begin (point) 'szum-draft-goal)))))
+            (add-face-text-property begin (point) 'szum-draft-goal))
+          (insert "\n")
+          (insert (or (plist-get fragment :text) "")))))
     (setq-local szum-draft--render render)
     (set-buffer-modified-p nil)
     (goto-char (min position (point-max)))

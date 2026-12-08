@@ -655,7 +655,7 @@ Faces:
 
 | Face | Default | Meaning |
 | --- | --- | --- |
-| `szum-draft-goal` | green foreground | Goal fragments in the draft, the fragments the model may change |
+| `szum-draft-goal` | green foreground | Header lines of goal fragments in the draft, the fragments the model may change |
 
 Two more knobs are variables rather than defcustoms: set
 `szum-prompt-instructions-history` to seed the shared instructions history, and
@@ -687,8 +687,8 @@ re-anchoring and staleness, whole-reply refusal on a read-only fragment,
 buffer-not-file application, hole detection, the in-flight send guard, the
 fill pre-flight hole check, the `C-u` all-goals fill that keeps only the
 hole-bearing goals, the bulk clear commands that keep the unselected kinds
-and render the empty `0 pins` draft, and goal-fragment highlighting in the
-draft.
+and render the empty `0 pins` draft, and goal-fragment header highlighting in
+the draft.
 
 `make smoke` makes one real request with the configured credential and checks
 that the answer comes back `:complete`. It is manual and optional, never part
