@@ -127,7 +127,7 @@ the wrong workspace is visible instead of being silently accepted."
          (file (expand-file-name szum-instruments-tests--file-name directory)))
     (make-directory (expand-file-name ".git" directory) t)
     (with-temp-file file
-      (insert "OTHER goal body\n"))
+      (insert "OTHER goal body\nOTHER context\n"))
     (let ((buffer (find-file-noselect file)))
       (with-current-buffer buffer
         (szum-instruments-tests--add-pin 'goal 1))
@@ -333,7 +333,23 @@ the wrong workspace is visible instead of being silently accepted."
                               "DEFINE goal body\n"))
                ;; The other workspace's buffer is untouched.
                (with-current-buffer (car foreign)
-                 (should (equal (buffer-string) "OTHER goal body\n")))))
+                 (should (equal (buffer-string)
+                                "OTHER goal body\nOTHER context\n")))
+               ;; Pinning in the other workspace re-renders the single draft
+               ;; for that workspace.  The stored request must be dropped with
+               ;; it, or a resend would resolve its pin id against the wrong
+               ;; board.
+               (with-current-buffer (car foreign)
+                 (szum-test-activate-region
+                  (car (szum-instruments-tests--line-bounds 2))
+                  (cdr (szum-instruments-tests--line-bounds 2)))
+                 (call-interactively #'szum-pin-region))
+               (let ((draft (szum-instruments-tests--draft)))
+                 (should draft)
+                 (should-not (buffer-local-value 'szum-draft--request draft))
+                 (should-not (buffer-local-value 'szum-draft--model draft)))
+               (should-error (szum-send) :type 'user-error)
+               (should (= 2 szum-test-transport-count))))
         (when (buffer-live-p (car foreign))
           (kill-buffer (car foreign)))
         (when (file-directory-p (cdr foreign))

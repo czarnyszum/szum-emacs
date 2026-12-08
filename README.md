@@ -700,4 +700,5 @@ scripts/generate-catalog.el    catalog generator
 scripts/smoke-test.el          optional one-request live check (make smoke)
 test/                          ERT suite (auto-discovered); szum-test-helpers.el holds shared fixtures
 test/szum-instruments-tests.el instruments suite
+test/szum-patch-tests.el       patch protocol suite
 ```

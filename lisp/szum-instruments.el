@@ -223,12 +223,20 @@ unlike a buffer position, stays valid while the prompt is open."
 A pin change must be visible in the draft at once, and rebuilding it moves the
 draft's modification tick, so a reply still in flight is discarded by the
 runner's stale guard instead of being applied to a pinboard the user has just
-changed.  A draft that has never been shown stays absent."
+changed.  A draft that has never been shown stays absent.
+
+When BOARD belongs to another workspace than the draft currently shows, the
+stored request and model are dropped: the target pin id was resolved in the
+old workspace and means something else in the new one, so a resend must fail
+rather than send about the wrong pin."
   (let ((buffer (get-buffer szum-draft-buffer-name)))
     (when buffer
       (with-current-buffer buffer
         (let ((workspace (szum-pinboard-workspace board)))
           (when workspace
+            (unless (equal workspace szum-draft--workspace)
+              (setq szum-draft--request nil
+                    szum-draft--model nil))
             (setq-local szum-draft--workspace workspace)
             (setq default-directory workspace)))
         (szum-draft-install (szum-draft-build board))))))
