@@ -12,6 +12,11 @@ instead of once per command.
 | `szum-llm` | `lisp/szum-llm.el` | Model registry and selection, OpenAI/Anthropic payloads, reasoning request plumbing, async transport, response classification, request budgets |
 | `szum-prompt` | `lisp/szum-prompt.el` | Prompt assembly: constitution, conventions, instructions, context and body into `:system` and `:user` strings |
 | `szum-transform` | `lisp/szum-transform.el` | Generic asynchronous span runner: region-or-buffer target, stale guard, atomic apply, result buffer, cancel |
+| `szum-pinboard` | `lisp/szum-pinboard.el` | Pinboard: pins of workspace fragments, per-workspace persistence, re-anchoring and staleness |
+| `szum-draft` | `lisp/szum-draft.el` | Draft rendering and `szum-draft-mode`: the whole pinboard rebuilt as one request buffer |
+| `szum-holes` | `lisp/szum-holes.el` | Hole marker and per-major-mode hole tokens, hole scanning with descriptions |
+| `szum-patch` | `lisp/szum-patch.el` | Strict hunk protocol: validate a reply against the render record, then apply it atomically |
+| `szum-instruments` | `lisp/szum-instruments.el` | `M-x szum-insert-goal`, `szum-pin-region`, `szum-pin-context`, `szum-remove-goal`, `szum-unpin`, `szum-refine`, `szum-fill`, `szum-consult`, `szum-send`, and the instrument constitution |
 | `szum-comments` | `lisp/szum-comments.el` | `M-x szum-comments` — rewrite the comments of the whole buffer |
 | `szum-comments-region` | `lisp/szum-comments-region.el` | `M-x szum-comments-region` — the same, for the active region |
 | `szum-text` | `lisp/szum-text.el` | `M-x szum-text` and `M-x szum-text-deep` — rewrite prose |
@@ -20,11 +25,14 @@ instead of once per command.
 (generated model rows) are internal files loaded by `szum-llm`, not user
 commands. `szum-comments-region` requires `szum-comments`; the text commands
 load `szum-prompt` and `szum-transform` themselves and both comment commands
-do too. A command builds prompts with `szum-prompt-plan`, hands a task plist
-to `szum-transform-run`, and never talks to the transport or touches the
-buffer outside the runner: `szum-transform` owns the async lifecycle, the
-stale guard, the result buffer and the atomic replace primitives, and a
-command supplies an apply function only when the reply needs parsing.
+do too. `szum-instruments` is the only file loaded for the pinboard
+subsystem: it requires `szum-pinboard`, `szum-draft`, `szum-holes`,
+`szum-patch`, `szum-prompt`, `szum-transform` and `szum-llm`. A command builds
+prompts with `szum-prompt-plan`, hands a task plist to `szum-transform-run`,
+and never talks to the transport or touches the buffer outside the runner:
+`szum-transform` owns the async lifecycle, the stale guard, the result buffer
+and the atomic replace primitives, and a command supplies an apply function
+only when the reply needs parsing.
 
 ## Migration from the previous version
 
@@ -77,6 +85,7 @@ your init file (`~/.emacs`, `~/.emacs.d/init.el`, or wherever your
 (require 'szum-comments)        ; also loads szum-llm and the model catalog
 (require 'szum-comments-region)
 (require 'szum-text)            ; also loads szum-prompt and szum-transform
+(require 'szum-instruments)     ; also loads pinboard, draft, holes and patch
 ```
 
 Then either restart Emacs or evaluate the new lines in place:
@@ -94,9 +103,11 @@ Verify the load before trying a rewrite:
 ```elisp
 (featurep 'szum-comments)                    ; => szum-comments
 (featurep 'szum-text)                        ; => szum-text
+(featurep 'szum-instruments)                 ; => szum-instruments
 (length (szum-llm-model-ids))                ; => 18
 (commandp 'szum-comments-region)             ; => t
 (commandp 'szum-text-deep)                   ; => t
+(commandp 'szum-refine)                      ; => t
 ```
 
 With `use-package` the same thing:
@@ -110,6 +121,9 @@ With `use-package` the same thing:
   :after szum-comments)
 
 (use-package szum-text
+  :load-path "/home/zhxdmu/projects/szum-emacs/lisp")
+
+(use-package szum-instruments
   :load-path "/home/zhxdmu/projects/szum-emacs/lisp")
 ```
 
@@ -407,6 +421,50 @@ refuses a model with no reasoning levels:
 szum-llm: model deepseek-v4-pro advertises no reasoning levels; choose a model that does (e.g. opus-5.5, fable-5.2, astra-6.2)
 ```
 
+### Pinboard and instruments
+
+The pinboard holds references to fragments of the workspace and is the source
+of truth for every instrument: the draft buffer is rebuilt from it at every
+call, so hand edits to the draft do not survive. A pin is stored as a file,
+its position and its text; when the file shifts, the text is searched for near
+the remembered position and the pin follows it. A pin whose text is gone is
+reported stale and kept, and a request is refused while any pin is stale.
+Persistent pins are saved in `.szum/pinboard.eld` in the workspace and come
+first in every draft; context pins follow, then the goals. Persistent and
+context pins are read-only; only goal pins may be changed by the model.
+
+- `M-x szum-insert-goal` — pin the fragment at point as a goal.
+- `M-x szum-pin-region` — pin the fragment at point as read-only context.
+- `M-x szum-pin-context` — pin it as persistent read-only context.
+- `M-x szum-remove-goal` — remove a goal pin.
+- `M-x szum-unpin` — remove a context or persistent pin.
+- `M-x szum-refine` — decompose a goal into subgoals, adding intermediate
+  types and functions; the bodies it leaves unimplemented become holes.
+- `M-x szum-fill` — replace the holes of a goal with working code.
+- `M-x szum-consult` — answer the question a goal asks, without editing.
+- `M-x szum-send` — re-send the request stored in the draft.
+
+The pinning commands take the active region, else the `defun` at point, else
+the whole buffer when `szum-instruments-whole-buffer-when-empty` is non-nil.
+`refine`, `fill` and `consult` resolve their target first — the pin at point in
+the draft, or a pin chosen with completion elsewhere — and only then prompt for
+a model, so a wrong target costs no model prompt. `refine` and `consult` run at
+the model's highest reasoning level; `fill` requests none. A goal written by
+`refine` marks an unimplemented body with `szum-hole` followed by a quoted
+description on the same line, and the per-major-mode tokens in
+`szum-hole-tokens` (Haskell's `undefined`, Rust's `todo!()`, and so on) are
+holes too; `fill` refuses a goal without one before any request is made.
+
+The draft buffer is read-only, and its fragment headers are buttons that jump
+to the pinned text. `g` rebuilds the draft from the pinboard and `q` buries it.
+A reply is validated against the render record before anything is written: the
+model answers with hunks that edit goal fragments, and a hunk in a read-only
+pin, an unknown pin or a malformed line makes the whole reply unusable. A
+`refine` or `fill` reply is applied to the source buffers, never to the files
+on disk; a `consult` answer is shown in `*szum consult*`. A second send is
+refused while one is in flight; cancel the first with
+`szum-transform-cancel` to send again.
+
 ## What the model is asked to do
 
 The comment commands use two constitutions. The comment-extraction path uses
@@ -492,6 +550,12 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
   code cannot change. A reply block that is not exactly one comment in the
   buffer's syntax (bare code under a comment, an unterminated block) is
   rejected and the whole reply is shown instead of being applied.
+- An instrument reply edits buffers, never files: the edited buffers stay
+  modified and unsaved until saved by hand, and one `undo` rejects the change.
+  The whole reply is validated against the render record before any buffer is
+  written, so a hunk in a read-only fragment, an unknown fragment id or a
+  malformed line leaves every buffer untouched and shows the reply in
+  `*szum-transform result*` instead.
 - A non-2xx response leaves the buffer untouched and reports the provider's
   error message.
 - Every reply is classified as complete, truncated, refused, stopped or
@@ -545,6 +609,8 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 | `szum-comments-protected-comment-regexps` | shebangs, modelines, SPDX, pragmas, lint directives | Comments never sent or changed |
 | `szum-text-constitution` | see `lisp/szum-text.el` | System prompt for `szum-text` |
 | `szum-text-deep-constitution` | see `lisp/szum-text.el` | System prompt for `szum-text-deep` |
+| `szum-instruments-constitution` | see `lisp/szum-instruments.el` | System prompt sent with every instrument request |
+| `szum-instruments-whole-buffer-when-empty` | `nil` | Pin the whole buffer when there is no region and no `defun` |
 
 Two more knobs are variables rather than defcustoms: set
 `szum-prompt-instructions-history` to seed the shared instructions history, and
@@ -562,14 +628,18 @@ make smoke     # one optional live request, never part of make test
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
 its own test file and needs no registration. `test/szum-test-helpers.el`
 holds shared fixtures and is deliberately not a suite: the runner matches
-only `szum-*-tests.el`. The suite runs 198 tests (62 llm, 11 prompt, 42
-transform, 51 comments, 32 text) and covers payloads and headers for both wire
-formats, reasoning payloads per format, response classification, error
-reporting, token estimates and the request-budget arithmetic, Markdown-fence
-stripping, secret resolution, prompt assembly, the transform runner (span
-markers, stale answers, cancellations, edge whitespace, atomic apply, the
-wholesale path), and both comment and text commands end to end with a stubbed
-transport.
+only `szum-*-tests.el`. The suite runs 208 tests (62 llm, 11 prompt, 42
+transform, 51 comments, 32 text, 8 instruments, 2 patch) and covers payloads and
+headers for both wire formats, reasoning payloads per format, response
+classification, error reporting, token estimates and the request-budget
+arithmetic, Markdown-fence stripping, secret resolution, prompt assembly, the
+transform runner (span markers, stale answers, cancellations, edge whitespace,
+atomic apply, the wholesale path), both comment and text commands end to end
+with a stubbed transport, and the instruments: deterministic draft rendering,
+pin re-anchoring and staleness, whole-reply refusal on a read-only fragment,
+buffer-not-file application, hole detection, the in-flight send guard, the
+fill pre-flight hole check, and the patch applier's final empty context line
+and mid-line begin insertion.
 
 `make smoke` makes one real request with the configured credential and checks
 that the answer comes back `:complete`. It is manual and optional, never part
@@ -618,10 +688,16 @@ lisp/szum-llm-catalog.el       generated model rows (internal)
 lisp/szum-llm.el               registry, wire formats, transport, response classification, budgets
 lisp/szum-prompt.el            prompt assembly
 lisp/szum-transform.el         async span runner, atomic apply, result buffer, cancel
+lisp/szum-pinboard.el          pins, per-workspace persistence, re-anchoring
+lisp/szum-draft.el             draft rendering and szum-draft-mode
+lisp/szum-holes.el             hole marker and per-major-mode hole tokens
+lisp/szum-patch.el             strict hunk validation and atomic apply
+lisp/szum-instruments.el       pinning and refine/fill/consult/send commands
 lisp/szum-comments.el          comment scan/parse/validation, constitutions, comment commands
 lisp/szum-comments-region.el   region comment command
 lisp/szum-text.el              text and deep-text commands
 scripts/generate-catalog.el    catalog generator
 scripts/smoke-test.el          optional one-request live check (make smoke)
 test/                          ERT suite (auto-discovered); szum-test-helpers.el holds shared fixtures
+test/szum-instruments-tests.el instruments suite
 ```
