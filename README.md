@@ -651,6 +651,12 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
 | `szum-instruments-constitution` | see `lisp/szum-instruments.el` | System prompt sent with every instrument request |
 | `szum-instruments-whole-buffer-when-empty` | `nil` | Pin the whole buffer when there is no region and no `defun` |
 
+Faces:
+
+| Face | Default | Meaning |
+| --- | --- | --- |
+| `szum-draft-goal` | green foreground | Goal fragments in the draft, the fragments the model may change |
+
 Two more knobs are variables rather than defcustoms: set
 `szum-prompt-instructions-history` to seed the shared instructions history, and
 `szum-llm-http-function` to replace the HTTP transport (the tests use it to
@@ -667,8 +673,8 @@ make smoke     # one optional live request, never part of make test
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
 its own test file and needs no registration. `test/szum-test-helpers.el`
 holds shared fixtures and is deliberately not a suite: the runner matches
-only `szum-*-tests.el`. The suite runs 212 tests (62 llm, 11 prompt, 42
-transform, 51 comments, 32 text, 10 instruments, 4 patch) and covers payloads
+only `szum-*-tests.el`. The suite runs 213 tests (62 llm, 11 prompt, 42
+transform, 51 comments, 32 text, 11 instruments, 4 patch) and covers payloads
 and headers for both wire formats, reasoning payloads per format, response
 classification, error reporting, token estimates and the request-budget
 arithmetic, Markdown-fence stripping, secret resolution, prompt assembly, the
@@ -680,8 +686,9 @@ insertion), and the instruments: deterministic draft rendering, pin
 re-anchoring and staleness, whole-reply refusal on a read-only fragment,
 buffer-not-file application, hole detection, the in-flight send guard, the
 fill pre-flight hole check, the `C-u` all-goals fill that keeps only the
-hole-bearing goals, and the bulk clear commands that keep the unselected kinds
-and render the empty `0 pins` draft.
+hole-bearing goals, the bulk clear commands that keep the unselected kinds
+and render the empty `0 pins` draft, and goal-fragment highlighting in the
+draft.
 
 `make smoke` makes one real request with the configured credential and checks
 that the answer comes back `:complete`. It is manual and optional, never part

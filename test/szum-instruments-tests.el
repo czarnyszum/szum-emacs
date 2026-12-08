@@ -139,6 +139,13 @@ the wrong workspace is visible instead of being silently accepted."
     (szum-draft-install (szum-draft-build board))
     (buffer-string)))
 
+(defun szum-instruments-tests--has-face-p (position face)
+  "Return non-nil when FACE is one of the faces applied at POSITION."
+  (let ((faces (get-text-property position 'face)))
+    (cond ((null faces) nil)
+          ((listp faces) (memq face faces))
+          (t (eq face faces)))))
+
 (defun szum-instruments-tests--system (request)
   "Return the system prompt of REQUEST for either wire format."
   (or (alist-get 'system request)
@@ -209,6 +216,57 @@ the wrong workspace is visible instead of being silently accepted."
                     (should (string-match-p "FFF late" (buffer-string)))
                     (should-not (= tick
                                    (buffer-chars-modified-tick))))))))
+        (set-buffer-modified-p nil)))))
+
+;;; Draft faces
+
+(ert-deftest szum-instruments-test-goal-fragments-highlighted ()
+  ;; Goal fragments are the fragments the model may change, so the draft
+  ;; highlights them and leaves context fragments unhighlighted.  The face is
+  ;; a text property only: the rendered characters and the recorded tick stay
+  ;; those of the built rendering.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "CONTEXT read-only\nGOAL changeable\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (szum-instruments-tests--add-pin 'context 1)
+            (szum-instruments-tests--add-pin 'goal 2)
+            (let* ((board (szum-pinboard-current))
+                   (render (szum-draft-build board))
+                   (fragments (szum-draft-render-fragments render))
+                   (context (cl-find-if (lambda (fragment)
+                                          (eq (plist-get fragment :kind) 'context))
+                                        fragments))
+                   (goal (cl-find-if (lambda (fragment)
+                                       (eq (plist-get fragment :kind) 'goal))
+                                     fragments)))
+              (with-temp-buffer
+                (szum-draft-install render)
+                (should (szum-instruments-tests--has-face-p
+                         (plist-get goal :begin) 'szum-draft-goal))
+                (should (szum-instruments-tests--has-face-p
+                         (+ 2 (plist-get goal :begin)) 'szum-draft-goal))
+                (goto-char (plist-get goal :begin))
+                (should (search-forward "GOAL changeable" nil t))
+                (should (szum-instruments-tests--has-face-p
+                         (match-beginning 0) 'szum-draft-goal))
+                ;; The header keeps its button and pin data.
+                (should (eq 'szum-draft-pin
+                            (button-type (button-at (plist-get goal :begin)))))
+                ;; The context fragment is untouched.
+                (should-not (szum-instruments-tests--has-face-p
+                             (plist-get context :begin) 'szum-draft-goal))
+                (goto-char (plist-get context :begin))
+                (should (search-forward "CONTEXT read-only" nil t))
+                (should-not (szum-instruments-tests--has-face-p
+                             (match-beginning 0) 'szum-draft-goal))
+                (should (= (buffer-chars-modified-tick)
+                           (szum-draft-render-tick render)))
+                (let ((tick (buffer-chars-modified-tick)))
+                  (add-face-text-property (point-min) (point-max)
+                                          'szum-draft-goal)
+                  (should (= tick (buffer-chars-modified-tick)))))))
         (set-buffer-modified-p nil)))))
 
 ;;; Re-anchoring and staleness

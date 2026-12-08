@@ -19,7 +19,8 @@
 ;; writes the built text into the current buffer, `szum-draft-show' does both
 ;; and displays the draft buffer, and `szum-draft-mode' re-renders with `g',
 ;; buries with `q', and turns every fragment header line into a button that
-;; jumps to the pinned source.
+;; jumps to the pinned source.  Goal fragments — the ones the model may change
+;; — are highlighted with `szum-draft-goal'.
 
 ;;; Code:
 
@@ -39,6 +40,16 @@
 `szum-draft-show' reuses the one buffer with this name, so a re-render
 replaces the visible request instead of creating another buffer."
   :type 'string
+  :group 'szum-draft)
+
+(defface szum-draft-goal
+  '((((background dark)) :foreground "green")
+    (t :foreground "dark green"))
+  "Face for goal fragments in the draft buffer.
+
+Goal fragments are the only ones the model may change, so the draft marks
+them apart from the read-only context.  The face is applied as a text
+property: it never alters the rendered text."
   :group 'szum-draft)
 
 (defconst szum-draft--sentinel "@@ szum "
@@ -79,7 +90,8 @@ fragment in the draft buffer, header line included, as a buffer region:
 
 (defun szum-draft--title (count)
   "Return the draft title line for COUNT rendered pins."
-  ;; The source stays ASCII like the rest of lisp/; the draft text is UTF-8.
+  ;; Build the em dash from its code point so the rendered title does not
+  ;; depend on how the source file is decoded.
   (format ";; szum draft %s %d pins" (string #x2014) count))
 
 (defun szum-draft--file-name (pin)
@@ -197,7 +209,11 @@ The buffer is emptied and filled inside `inhibit-read-only' and
 leaves the previous text and the previous stored render untouched.  On
 success RENDER is stored in `szum-draft--render' and its TICK is set to the
 buffer's `buffer-chars-modified-tick', so a later hand edit is
-distinguishable from a fresh render.  Point is kept when it still fits."
+distinguishable from a fresh render.  Point is kept when it still fits.
+
+A goal fragment gets the `szum-draft-goal' face over its whole region, header
+line included, after its header button is made so both survive; face
+properties change no characters, so they do not move the recorded tick."
   (let ((board (szum-draft-render-board render))
         (fragments (szum-draft-render-fragments render))
         (position (point))
@@ -208,11 +224,14 @@ distinguishable from a fresh render.  Point is kept when it still fits."
       (insert "\n" szum-draft--subtitle)
       (dolist (fragment fragments)
         (insert "\n\n")
-        (insert-text-button (szum-draft--fragment-header board fragment)
-                            :type 'szum-draft-pin
-                            :pin (plist-get fragment :pin))
-        (insert "\n")
-        (insert (or (plist-get fragment :text) ""))))
+        (let ((begin (point)))
+          (insert-text-button (szum-draft--fragment-header board fragment)
+                              :type 'szum-draft-pin
+                              :pin (plist-get fragment :pin))
+          (insert "\n")
+          (insert (or (plist-get fragment :text) ""))
+          (when (eq (plist-get fragment :kind) 'goal)
+            (add-face-text-property begin (point) 'szum-draft-goal)))))
     (setq-local szum-draft--render render)
     (set-buffer-modified-p nil)
     (goto-char (min position (point-max)))
