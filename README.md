@@ -16,7 +16,7 @@ instead of once per command.
 | `szum-draft` | `lisp/szum-draft.el` | Draft rendering and `szum-draft-mode`: the whole pinboard rebuilt as one request buffer |
 | `szum-holes` | `lisp/szum-holes.el` | Hole marker and per-major-mode hole tokens, hole scanning with descriptions |
 | `szum-patch` | `lisp/szum-patch.el` | Strict hunk protocol: validate a reply against the render record, then apply it atomically |
-| `szum-instruments` | `lisp/szum-instruments.el` | `M-x szum-insert-goal`, `szum-pin-region`, `szum-pin-context`, `szum-remove-goal`, `szum-unpin`, `szum-refine`, `szum-fill`, `szum-consult`, `szum-send`, `szum-clear-goals`, `szum-clear-context`, `szum-clear-pinboard`, and the instrument constitution |
+| `szum-instruments` | `lisp/szum-instruments.el` | `M-x szum-insert-goal`, `szum-pin-region`, `szum-pin-context`, `szum-remove-goal`, `szum-unpin`, `szum-refine`, `szum-fill`, `szum-consult`, `szum-send`, `szum-clear-goals`, `szum-clear-context`, `szum-clear-pinboard`, `szum-clear-stale`, and the instrument constitution |
 | `szum-comments` | `lisp/szum-comments.el` | `M-x szum-comments` — rewrite the comments of the whole buffer |
 | `szum-comments-region` | `lisp/szum-comments-region.el` | `M-x szum-comments-region` — the same, for the active region |
 | `szum-text` | `lisp/szum-text.el` | `M-x szum-text` and `M-x szum-text-deep` — rewrite prose |
@@ -455,11 +455,15 @@ be changed by the model.
 - `M-x szum-clear-context` — remove every context and persistent pin, keeping
   the goals.
 - `M-x szum-clear-pinboard` — remove every pin.
+- `M-x szum-clear-stale` — remove the pins that no longer resolve.
 
 The clear commands ask for confirmation, report how many pins were removed,
-and refresh the draft when it is shown, so an empty pinboard renders as
+and show the refreshed draft, so an empty pinboard renders as
 `0 pins`; with nothing of the selected kind on the pinboard they only message
-that there is nothing to remove.
+that there is nothing to remove. `szum-clear-stale` re-resolves the pinboard
+against the live buffers first, so a pin whose text merely drifted with the
+file is fresh and kept, while a really missing, ambiguous or gone-file pin is
+removed.
 
 The pinning commands also render the pinboard into the draft buffer and show
 it: the first one creates the draft, and every pinboard change refreshes it, so
@@ -676,8 +680,8 @@ make smoke     # one optional live request, never part of make test
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
 its own test file and needs no registration. `test/szum-test-helpers.el`
 holds shared fixtures and is deliberately not a suite: the runner matches
-only `szum-*-tests.el`. The suite runs 217 tests (62 llm, 11 prompt, 42
-transform, 51 comments, 32 text, 12 instruments, 7 patch) and covers payloads
+only `szum-*-tests.el`. The suite runs 218 tests (62 llm, 11 prompt, 42
+transform, 51 comments, 32 text, 13 instruments, 7 patch) and covers payloads
 and headers for both wire formats, reasoning payloads per format, response
 classification, error reporting, token estimates and the request-budget
 arithmetic, Markdown-fence stripping, secret resolution, prompt assembly, the
@@ -692,8 +696,9 @@ re-anchoring and staleness, whole-reply refusal on a read-only fragment,
 buffer-not-file application, hole detection, the in-flight send guard, the
 fill pre-flight hole check, the `C-u` all-goals fill that keeps only the
 hole-bearing goals, the bulk clear commands that keep the unselected kinds
-and render the empty `0 pins` draft, and goal-fragment header highlighting in
-the draft.
+and render the empty `0 pins` draft, `szum-clear-stale` removing only the
+pins that no longer resolve, and goal-fragment header highlighting in the
+draft.
 
 `make smoke` makes one real request with the configured credential and checks
 that the answer comes back `:complete`. It is manual and optional, never part

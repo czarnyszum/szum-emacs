@@ -737,13 +737,79 @@ the wrong workspace is visible instead of being silently accepted."
                 (should-not (szum-instruments-tests--draft)))))
         (set-buffer-modified-p nil)))))
 
+(ert-deftest szum-instruments-test-clear-stale ()
+  ;; Staleness is judged after re-resolving against the live buffer: a pin
+  ;; whose text is gone is removed while a fresh pin stays, the board is saved
+  ;; and the draft is shown; a no-op clear messages and creates no draft.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "GOAL fresh\nSTALE gone\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let* ((board (szum-pinboard-current))
+                   (fresh (szum-instruments-tests--add-pin 'goal 1))
+                   (stale (szum-instruments-tests--add-pin 'goal 2))
+                   (pinboard-file
+                    (expand-file-name ".szum/pinboard.eld"
+                                      szum-instruments-tests--workspace)))
+              ;; Delete the second pinned text: that pin no longer resolves.
+              (goto-char (point-min))
+              (forward-line 1)
+              (delete-region (line-beginning-position) (line-end-position))
+              (should-not (szum-instruments-tests--draft))
+              (let ((confirm nil))
+                (cl-letf (((symbol-function 'y-or-n-p)
+                           (lambda (_prompt) confirm)))
+                  ;; Declining changes nothing and creates no draft.
+                  (szum-test-with-messages
+                   (szum-clear-stale)
+                   (should (string-match-p "cancelled"
+                                           szum-test-last-message)))
+                  (should (szum-pinboard-find board (plist-get stale :id)))
+                  (should-not (szum-instruments-tests--draft))
+                  ;; Confirming removes only the stale pin and shows the draft.
+                  (setq confirm t)
+                  (szum-test-with-messages
+                   (szum-clear-stale)
+                   (should (string-match-p "removed 1 stale pin"
+                                           szum-test-last-message))))
+                (should-not (szum-pinboard-find board (plist-get stale :id)))
+                (should (szum-pinboard-find board (plist-get fresh :id)))
+                (should-not (plist-get (szum-pinboard-find
+                                        board (plist-get fresh :id))
+                                       :stale))
+                (let ((draft (szum-instruments-tests--draft)))
+                  (should draft)
+                  (with-current-buffer draft
+                    (should (string-match-p "1 pins" (buffer-string)))
+                    (should (string-match-p "GOAL fresh" (buffer-string)))
+                    (should-not (string-match-p "STALE gone"
+                                                (buffer-string)))))
+                ;; The board was saved without the stale pin.
+                (should (file-exists-p pinboard-file))
+                (with-temp-buffer
+                  (insert-file-contents pinboard-file)
+                  (should-not (string-match-p "STALE gone"
+                                              (buffer-string)))
+                  (should (string-match-p "GOAL fresh" (buffer-string))))
+                ;; A second call with nothing stale messages and creates no
+                ;; draft when none is shown.
+                (kill-buffer (szum-instruments-tests--draft))
+                (szum-test-with-messages
+                 (szum-clear-stale)
+                 (should (string-match-p "no stale pins to remove"
+                                         szum-test-last-message)))
+                (should-not (szum-instruments-tests--draft)))))
+        (set-buffer-modified-p nil)))))
+
 ;;; Command surface
 
 (ert-deftest szum-instruments-test-commands-are-interactive ()
   (dolist (command '(szum-insert-goal szum-remove-goal szum-pin-region
                      szum-pin-context szum-unpin szum-refine szum-fill
                      szum-consult szum-send szum-clear-goals
-                     szum-clear-context szum-clear-pinboard))
+                     szum-clear-context szum-clear-pinboard
+                     szum-clear-stale))
     (should (commandp command))
     (should (commandp command t))))
 

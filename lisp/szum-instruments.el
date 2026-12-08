@@ -805,5 +805,24 @@ it is shown."
      (szum-pinboard-pins board)
      board)))
 
+;;;###autoload
+(defun szum-clear-stale ()
+  "Remove every stale pin from the current workspace.
+The pinboard is re-resolved against the live buffers first, so a pin whose
+text merely drifted with the file is fresh and kept; a pin whose text is
+missing, ambiguous or in a gone file is removed.  Ask for confirmation,
+report how many were removed, and show the refreshed draft."
+  (interactive)
+  (let* ((board (szum-instruments--board))
+         (stale (progn
+                  (szum-instruments--resolve-board board)
+                  (let (pins)
+                    (dolist (pin (szum-pinboard-ordered board)
+                                 (nreverse pins))
+                      (when (plist-get pin :stale)
+                        (push pin pins)))))))
+    (szum-instruments--clear-pins "szum-clear-stale" "stale pin"
+                                  stale board)))
+
 (provide 'szum-instruments)
 ;;; szum-instruments.el ends here
