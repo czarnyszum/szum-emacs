@@ -195,5 +195,71 @@ absorb the other goal's text, so the reply is refused before any edit."
        (should (equal (szum-patch-tests--text buffer) "alpha\nbeta\n"))
        (should-not (buffer-modified-p buffer))))))
 
+(ert-deftest szum-patch-tests-trailing-space-pin-resolved ()
+  "A goal stored with a trailing space the buffer no longer has still applies.
+
+The trailing whitespace is not code, so the applier adopts the buffer's span
+and text at the remembered position, and the pin's :text is refreshed to what
+the buffer holds."
+  (szum-patch-tests--with-fixture
+   "alpha\nbeta \n" 1 "alpha\nbeta "
+   (lambda (buffer board render pin)
+     ;; The user saved the line without its trailing space after pinning.
+     (with-current-buffer buffer
+       (goto-char 11)
+       (delete-char 1))
+     (szum-patch-apply-reply
+      (format "@@ szum hunk %d\n-beta\n+gamma\n" (plist-get pin :id)) render)
+     (should (equal (szum-patch-tests--text buffer) "alpha\ngamma\n"))
+     (let ((saved (szum-pinboard-find board (plist-get pin :id))))
+       (should (equal (plist-get saved :pos) 1))
+       (should (equal (plist-get saved :text) "alpha\ngamma"))))))
+
+(ert-deftest szum-patch-tests-drifted-pin-reanchored ()
+  "A goal whose text moved down because a line was inserted above still applies.
+
+The resolver finds the text again near the remembered position, the hunks are
+matched against the buffer's span, and the pin is refreshed to its new :pos
+and text."
+  (szum-patch-tests--with-fixture
+   "alpha\nbeta\n" nil nil
+   (lambda (buffer board render pin)
+     (with-current-buffer buffer
+       (goto-char (point-min))
+       (insert "prefix line\n"))
+     (szum-patch-apply-reply
+      (format "@@ szum hunk %d\n-beta\n+gamma\n" (plist-get pin :id)) render)
+     (should (equal (szum-patch-tests--text buffer)
+                    "prefix line\nalpha\ngamma\n"))
+     (let ((saved (szum-pinboard-find board (plist-get pin :id))))
+       (should (equal (plist-get saved :pos) 13))
+       (should (equal (plist-get saved :text) "alpha\ngamma\n"))))))
+
+(ert-deftest szum-patch-tests-changed-goal-body-still-stale ()
+  "A goal whose body really changed is refused as stale, not re-anchored.
+
+The pinned hole marker is gone and the difference is not trailing whitespace,
+so the reply is refused: the buffer keeps the user's text and the pin keeps its
+remembered position and text."
+  (szum-patch-tests--with-fixture
+   "f = szum-hole\n" nil nil
+   (lambda (buffer board render pin)
+     (with-current-buffer buffer
+       (goto-char (point-min))
+       (search-forward "szum-hole")
+       (replace-match "undefined")
+       (set-buffer-modified-p nil))
+     (should-error
+      (szum-patch-apply-reply
+       (format "@@ szum hunk %d\n-f = szum-hole\n+f = 0\n"
+               (plist-get pin :id))
+       render)
+      :type 'error)
+     (should (equal (szum-patch-tests--text buffer) "f = undefined\n"))
+     (should-not (buffer-modified-p buffer))
+     (let ((saved (szum-pinboard-find board (plist-get pin :id))))
+       (should (equal (plist-get saved :pos) 1))
+       (should (equal (plist-get saved :text) "f = szum-hole\n"))))))
+
 (provide 'szum-patch-tests)
 ;;; szum-patch-tests.el ends here

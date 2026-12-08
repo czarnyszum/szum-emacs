@@ -351,6 +351,32 @@ rather than send about the wrong pin."
                   szum-draft--model nil))))))
   (szum-draft-show board))
 
+(defun szum-instruments--resolve-board (board)
+  "Re-resolve BOARD's pins against their live buffers and save if changed.
+
+Pins are re-resolved only when the pinboard is loaded, so an edit made in the
+same session can leave a pin's :pos behind the text it points at while its
+`:stale' flag is still nil.  Refresh each pin's :pos, :text and :stale from
+`szum-pin-resolve' in place, save BOARD when anything changed, and return
+BOARD."
+  (let ((changed nil)
+        (tail (szum-pinboard-pins board)))
+    (while tail
+      (let* ((pin (car tail))
+             (resolved (szum-pin-resolve pin))
+             (updated pin))
+        (dolist (key '(:pos :text :stale))
+          (let ((value (plist-get resolved key)))
+            (unless (equal value (plist-get updated key))
+              (setq changed t
+                    updated (plist-put updated key value)))))
+        (unless (eq updated pin)
+          (setcar tail updated))
+        (setq tail (cdr tail))))
+    (when changed
+      (szum-pinboard-save board))
+    board))
+
 ;;; Fragment capture
 
 (defun szum-instruments--fragment-bounds ()
@@ -538,7 +564,9 @@ may have changed since the request was sent."
 (defun szum-instruments--prepare (request target model)
   "Validate REQUEST about goal pins TARGET and render it into the draft.
 
-TARGET is a goal pin id or a list of them.  MODEL is stored with the request
+TARGET is a goal pin id or a list of them.  The pinboard is first re-resolved
+against the live buffers, so a pin moved by an in-session edit is validated,
+rendered and sent at its current position.  MODEL is stored with the request
 so it can be sent without prompting again.  Return (RENDER . DRAFT): the
 render installed in the draft buffer and that buffer.  Do not send;
 `szum-instruments-send' and `szum-send' run the request after this."
@@ -546,6 +574,9 @@ render installed in the draft buffer and that buffer.  Do not send;
     (user-error "szum-instruments: unknown request %S" request))
   (let* ((targets (szum-instruments--target-set target))
          (board (szum-instruments--board)))
+    ;; Stale `:pos' is invisible to the board-wide stale check, which only
+    ;; reads the in-memory `:stale' flag, so resolve before validating.
+    (szum-instruments--resolve-board board)
     (szum-instruments--validate request targets board)
     (let* ((render (szum-draft-build board))
            (draft (szum-draft-show board)))

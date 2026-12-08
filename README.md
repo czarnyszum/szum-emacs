@@ -428,7 +428,10 @@ of truth for every instrument: the draft buffer is rebuilt from it at every
 call, so hand edits to the draft do not survive. A pin is stored as a file,
 its position and its text; when the file shifts, the text is searched for near
 the remembered position and the pin follows it. A pin whose text is gone is
-reported stale and kept, and a request is refused while any pin is stale.
+reported stale and kept, and a request is refused while any pin is stale. A
+pin is re-resolved before a request is sent and before a reply is applied, so
+a goal whose text only drifted near its remembered position still applies; a
+goal whose body really changed still refuses the reply.
 Persistent pins are saved in `.szum/pinboard.eld` in the workspace and come
 first in every draft; context pins follow, then the goals. Persistent and
 context pins are read-only; of the goal pins, only the ones a request names may
@@ -673,16 +676,18 @@ make smoke     # one optional live request, never part of make test
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
 its own test file and needs no registration. `test/szum-test-helpers.el`
 holds shared fixtures and is deliberately not a suite: the runner matches
-only `szum-*-tests.el`. The suite runs 213 tests (62 llm, 11 prompt, 42
-transform, 51 comments, 32 text, 11 instruments, 4 patch) and covers payloads
+only `szum-*-tests.el`. The suite runs 217 tests (62 llm, 11 prompt, 42
+transform, 51 comments, 32 text, 12 instruments, 7 patch) and covers payloads
 and headers for both wire formats, reasoning payloads per format, response
 classification, error reporting, token estimates and the request-budget
 arithmetic, Markdown-fence stripping, secret resolution, prompt assembly, the
 transform runner (span markers, stale answers, cancellations, edge whitespace,
 atomic apply, the wholesale path), both comment and text commands end to end
 with a stubbed transport, the patch applier (malformed replies, out-of-set
-hunks, boundary hunks, the final empty context line and mid-line begin
-insertion), and the instruments: deterministic draft rendering, pin
+hunks, boundary hunks, the final empty context line, mid-line begin
+insertion, and re-anchoring a drifted or trailing-whitespace pin while a
+really edited goal still refuses), and the instruments: deterministic draft
+rendering, pin
 re-anchoring and staleness, whole-reply refusal on a read-only fragment,
 buffer-not-file application, hole detection, the in-flight send guard, the
 fill pre-flight hole check, the `C-u` all-goals fill that keeps only the

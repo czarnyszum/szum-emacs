@@ -336,6 +336,54 @@ the wrong workspace is visible instead of being silently accepted."
               (should (szum-pinboard-find board (plist-get pin :id)))))
         (set-buffer-modified-p nil)))))
 
+(ert-deftest szum-instruments-test-send-resolves-shifted-pin ()
+  ;; A pin keeps the :pos it had when it was added and its in-memory :stale
+  ;; flag stays nil, so a send must re-resolve the board before rendering: a
+  ;; pin shifted by an inserted line is rendered and sent where its text now
+  ;; is instead of being refused as stale.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "first line\nDEFINE goal body\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let* ((board (szum-pinboard-current))
+                   (goal (szum-instruments-tests--add-pin 'goal 2))
+                   (opening "inserted line\n")
+                   (new-pos (+ (plist-get goal :pos) (length opening))))
+              (goto-char (point-min))
+              (insert opening)
+              (szum-instruments-tests--with-transport
+               (szum-instruments-tests--capturing-transport)
+               ;; No stale error: the shifted pin resolves before the send.
+               (szum-instruments-send 'refine (plist-get goal :id) "opus-5.5")
+               (let ((resolved (szum-pinboard-find board (plist-get goal :id))))
+                 (should (= (plist-get resolved :pos) new-pos))
+                 (should-not (plist-get resolved :stale)))
+               ;; The draft header shows the live position, and the rendered
+               ;; draft and the request carry the current pinned text.
+               (with-current-buffer (szum-instruments-tests--draft)
+                 (should (string-match-p
+                          (format "main.el:%d-%d" new-pos new-pos)
+                          (buffer-string)))
+                 (should (string-match-p "DEFINE goal body"
+                                         (buffer-string))))
+               (should (string-match-p
+                        "DEFINE goal body"
+                        (szum-instruments-tests--user
+                         (car (last szum-test-requests)))))
+               ;; The re-resolved position was saved with the board.
+               (let ((pinboard-file
+                      (expand-file-name ".szum/pinboard.eld"
+                                        szum-instruments-tests--workspace)))
+                 (should (file-exists-p pinboard-file))
+                 (with-temp-buffer
+                   (insert-file-contents pinboard-file)
+                   (should (string-match-p (format ":pos %d" new-pos)
+                                           (buffer-string)))))
+               (with-current-buffer (szum-instruments-tests--draft)
+                 (szum-transform-cancel)))))
+        (set-buffer-modified-p nil)))))
+
 ;;; Reply validation
 
 (ert-deftest szum-instruments-test-reply-refused-whole ()

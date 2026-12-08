@@ -417,13 +417,13 @@ does not leave a blank line or glue the added text to the old last line."
 
 ;;; Validation
 
-(defun szum-patch--live-buffer (pin)
-  "Return the buffer that holds PIN's text, after checking the text is still there.
+(defun szum-patch--pin-buffer (pin)
+  "Return the live buffer that holds PIN's text.
 
 The pin's :file is visited with `find-file-noselect' (an existing buffer
-visiting the file is used instead, so unsaved edits are seen) and the buffer
-is widened.  Signal when the file is gone or when PIN's :text is no longer at
-its remembered :pos; the reply is then stale."
+visiting the file is used instead, so unsaved edits are seen).  Signal the
+stale error when the pin has no usable file, position or text, or when the
+file is gone."
   (let* ((id (plist-get pin :id))
          (file (plist-get pin :file))
          (position (plist-get pin :pos))
@@ -434,20 +434,131 @@ its remembered :pos; the reply is then stale."
                  (stringp text))
       (error "szum-patch: fragment %d no longer matches the buffer; the reply is stale"
              id))
-    (let ((buffer (or (get-file-buffer file)
-                      (find-file-noselect file t))))
-      (with-current-buffer buffer
-        (save-restriction
-          (widen)
-          (unless (and (>= position (point-min))
-                       (<= (+ position (length text)) (point-max))
-                       (string= (buffer-substring-no-properties
-                                 position (+ position (length text)))
-                                text))
-            (error
-             "szum-patch: fragment %d no longer matches the buffer; the reply is stale"
-             id))))
-      buffer)))
+    (or (get-file-buffer file)
+        (find-file-noselect file t))))
+
+(defun szum-patch--resolve-trailing-space (pin buffer)
+  "Return (SPAN . TEXT) for PIN when only its trailing whitespace differs.
+
+The comparison happens at PIN's remembered :pos only: the stored text and the
+buffer's slice of the same length, clamped at `point-max', are compared after
+`string-trim-right'.  Equal trimmed text means the difference is trailing
+whitespace on the pin's last line, which is not code; the buffer's actual span
+and text are adopted.  A difference anywhere else, and the same comparison
+away from :pos, is not tolerated."
+  (let* ((position (plist-get pin :pos))
+         (text (plist-get pin :text)))
+    (with-current-buffer buffer
+      (save-restriction
+        (widen)
+        (when (and (>= position (point-min))
+                   (<= position (point-max)))
+          (let* ((limit (min (point-max) (+ position (length text))))
+                 (slice (buffer-substring-no-properties position limit))
+                 (candidate (string-trim-right slice)))
+            (when (and (not (string-empty-p candidate))
+                       (string= (string-trim-right text) candidate))
+              (let ((end (+ position (length candidate))))
+                (cons (cons position end)
+                      (buffer-substring-no-properties position end))))))))))
+
+(defun szum-patch--resolve-pin (pin)
+  "Return (BUFFER (START . END) TEXT ADOPTED) for PIN, or signal that it is stale.
+
+The stored :text is first looked for exactly at its remembered :pos.  When
+that fails it is located again with `szum-pin-locate', whose radius and
+unique-occurrence rules cover lines inserted or deleted above the pin.  When
+that also fails, a difference of trailing whitespace only is accepted at :pos.
+Any other difference, and a text that cannot be relocated, is stale: a real
+edit to the goal body must refuse the reply, never be re-anchored.  ADOPTED is
+non-nil when the buffer's span and text replace the pin's remembered ones, and
+the caller then refreshes the pin."
+  (let* ((id (plist-get pin :id))
+         (position (plist-get pin :pos))
+         (text (plist-get pin :text))
+         (length (length text))
+         (buffer (szum-patch--pin-buffer pin)))
+    (with-current-buffer buffer
+      (save-restriction
+        (widen)
+        (let* ((exact (and (>= position (point-min))
+                           (<= (+ position length) (point-max))
+                           (cons position (+ position length))))
+               (exact-p (and exact
+                             (string= (buffer-substring-no-properties
+                                       (car exact) (cdr exact))
+                                      text)))
+               (found (and (not exact-p)
+                           (szum-pin-locate text position))))
+          (cond
+           (exact-p
+            (list buffer exact text nil))
+           (found
+            (list buffer found
+                  (buffer-substring-no-properties (car found) (cdr found))
+                  t))
+           (t
+            (let ((tail (szum-patch--resolve-trailing-space pin buffer)))
+              (if tail
+                  (list buffer (car tail) (cdr tail) t)
+                (error
+                 "szum-patch: fragment %d no longer matches the buffer; the reply is stale"
+                 id))))))))))
+
+(defun szum-patch--pin-current-span (pin buffer)
+  "Return the current (START . END) span of PIN's text in BUFFER, or nil.
+
+The remembered position is used when the text is still exactly there;
+otherwise the text is located again with `szum-pin-locate'.  Nil means the pin
+cannot be placed in the buffer, so it cannot claim a span."
+  (let ((position (plist-get pin :pos))
+        (text (plist-get pin :text)))
+    (with-current-buffer buffer
+      (save-restriction
+        (widen)
+        (cond
+         ((and (integerp position)
+               (stringp text)
+               (>= position (point-min))
+               (<= (+ position (length text)) (point-max))
+               (string= (buffer-substring-no-properties
+                         position (+ position (length text)))
+                        text))
+          (cons position (+ position (length text))))
+         ((and (stringp text) (not (string-empty-p text)))
+          (szum-pin-locate text (or position 1)))
+         (t nil))))))
+
+(defun szum-patch--check-adopted-spans (board plans)
+  "Signal when an adopted PLAN span overlaps a pin PLANS does not name.
+
+A plan is adopted when its goal text was found away from its remembered
+position or with a trailing-whitespace difference.  The found span must not
+cover text another pin of the same buffer already owns, or it would be
+ambiguous which pin the text belongs to.  The pins named by PLANS are compared
+through `szum-patch--check-cross-pin-overlap', which uses their resolved
+spans; this check covers the remaining pins, resolving their spans first so a
+drifted neighbour is compared at its current place, not at its stale :pos."
+  (let ((planned (mapcar (lambda (plan) (plist-get plan :id)) plans)))
+    (dolist (plan plans)
+      (when (plist-get plan :adopted)
+        (let* ((buffer (plist-get plan :buffer))
+               (start (plist-get plan :position))
+               (end (+ start (plist-get plan :length)))
+               (file (buffer-file-name buffer)))
+          (dolist (pin (szum-pinboard-pins board))
+            (let ((other-id (plist-get pin :id)))
+              (when (and (not (memql other-id planned))
+                         (stringp file)
+                         (equal (plist-get pin :file) file))
+                (let ((span (szum-patch--pin-current-span pin buffer)))
+                  (when (and span
+                             (< start (cdr span))
+                             (< (car span) end))
+                    (error
+                     "szum-patch: the resolved span of goal %d overlaps fragment %d in %s; the reply is stale"
+                     (plist-get plan :id) other-id
+                     (buffer-name buffer))))))))))))
 
 (defun szum-patch--check-sentinel (number id replacement)
   "Signal when REPLACEMENT would put a draft sentinel line into fragment ID.
@@ -595,10 +706,13 @@ reply is rejected before any buffer is edited."
 
 HUNKS is the list of parsed hunks naming ID, FRAGMENTS the render record's
 fragments.  TARGETS is the request's goal pin id list, or nil to accept any
-goal.  Signal when the fragment is unknown, is not a goal, is a goal outside
-TARGETS, is stale, does not match a hunk exactly once, or when its hunks
-overlap.  Return the pin plan that the application phase uses, with the
-validated hunk plans."
+goal.  The goal is resolved against its live buffer first, see
+`szum-patch--resolve-pin', and its hunks are matched against the resolved span
+and text, not the remembered plist values.  Signal when the fragment is
+unknown, is not a goal, is a goal outside TARGETS, is stale, does not match a
+hunk exactly once, or when its hunks overlap.  Return the pin plan that the
+application phase uses, with the validated hunk plans and :adopted when the
+buffer's span and text replace the pin's remembered ones."
   (let* ((board (szum-draft-render-board render))
          (fragment (seq-find (lambda (candidate)
                                (equal (plist-get candidate :pin) id))
@@ -620,9 +734,12 @@ validated hunk plans."
         (error
          "szum-patch: hunk %d edits goal %d, which the request does not name"
          (plist-get first-hunk :number) id))
-      (let* ((buffer (szum-patch--live-buffer pin))
-             (text (plist-get pin :text))
-             (position (plist-get pin :pos))
+      (let* ((resolution (szum-patch--resolve-pin pin))
+             (buffer (nth 0 resolution))
+             (span (nth 1 resolution))
+             (text (nth 2 resolution))
+             (adopted (nth 3 resolution))
+             (position (car span))
              (lines (szum-patch--lines text))
              (contents (szum-patch--contents lines))
              (plans nil)
@@ -641,6 +758,7 @@ validated hunk plans."
               :position position
               :text text
               :length (length text)
+              :adopted adopted
               :hunks plans
               :delta delta)))))
 
@@ -649,10 +767,12 @@ validated hunk plans."
 
 Every reply hunk is checked before anything is edited: the pin must exist in
 the render, must be a goal, must be one of TARGETS when that list is non-nil,
-must still match its live buffer, must match the reply exactly once, and the
-hunks of one pin must not overlap.  Hunks of different pins in one buffer must
-not overlap or insert at the same position.  A violation anywhere refuses the
-whole reply."
+must still resolve in its live buffer (exactly at its remembered position, by
+a unique relocation, or by a trailing-whitespace-only difference), must match
+the reply exactly once, and the hunks of one pin must not overlap.  Hunks of
+different pins in one buffer must not overlap or insert at the same position,
+and a resolved span adopted for the reply must not overlap another pin.  A
+violation anywhere refuses the whole reply."
   (let ((fragments (szum-draft-render-fragments render))
         (plans nil))
     (dolist (id (seq-uniq (mapcar (lambda (hunk) (plist-get hunk :pin))
@@ -663,6 +783,7 @@ whole reply."
         (push (szum-patch--validate-pin id pin-hunks fragments render targets)
               plans)))
     (let ((plans (nreverse plans)))
+      (szum-patch--check-adopted-spans (szum-draft-render-board render) plans)
       (szum-patch--check-cross-pin-overlap plans)
       plans)))
 
@@ -878,11 +999,14 @@ match exactly one line-aligned run of the fragment.
 
 Validation comes first and edits nothing: it parses the reply, checks that
 every named fragment exists in RENDER, is a goal and, when TARGETS is non-nil,
-is named by the request, re-resolves each goal against its live buffer and
-refuses a stale one, matches the hunks, refuses overlapping hunks of one
-fragment, refuses hunks of different fragments in one buffer that overlap or
-insert at the same position, and checks that every target buffer is writable.
-Only then is the validated reply applied, through
+is named by the request, resolves each goal against its live buffer (exactly at
+its remembered position, else by a unique relocation, else by a
+trailing-whitespace-only difference there) and refuses one whose body really
+changed, matches the hunks against the resolved span and text, refuses
+overlapping hunks of one fragment, refuses hunks of different fragments in one
+buffer that overlap or insert at the same position, refuses an adopted span
+that would overlap another pin, and checks that every target buffer is
+writable.  Only then is the validated reply applied, through
 `szum-transform-replace-spans': one atomic call per buffer, so a single undo
 restores a buffer and a validation failure leaves every buffer untouched.
 
@@ -892,9 +1016,10 @@ before it stay changed.  Files are never written; buffers stay modified and
 unsaved.
 
 After applying, every pin of BOARD that the edits touched is re-anchored: a
-goal pin named by the reply gets its new text, and any other pin in an edited
-buffer moves by the edits before it so its remembered position stays correct.
-The board is saved, and a draft for BOARD is rebuilt when one exists.
+goal pin named by the reply gets its new text and position, including one whose
+span was adopted from the buffer, and any other pin in an edited buffer moves
+by the edits before it so its remembered position stays correct.  The board is
+saved, and a draft for BOARD is rebuilt when one exists.
 
 Return nil on success.  Signal a plain `error', never `user-error', for every
 protocol violation: the model is at fault, not the user."
