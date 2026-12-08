@@ -24,6 +24,14 @@
 (defconst szum-generate--max-tokens-cap 32768
   "Upper bound for :max-tokens; catalog ceilings can be enormous.")
 
+(defconst szum-generate--model-token-caps
+  '(("glm-5.3" . 131072))
+  "Per-model caps below the shared catalog's ceiling, by selection id.
+
+The source catalog says 200000 for GLM 5.3, but the installed pi-ai catalog
+states 131072 as the model's true maximum output.  Emit the model's real
+ceiling; `szum-llm--max-tokens-overrides' carries the same cap at runtime.")
+
 (defconst szum-generate--slug-overrides
   '(("Qwen" . "qwen4-max"))
   "Selection ids that must stay stable across regenerations.")
@@ -33,10 +41,15 @@
   (unless (member protocol '("openai" "anthropic"))
     (error "generate-catalog: unknown protocol %S" protocol))
   (cond
-   ((and (equal provider "routerai") (equal protocol "anthropic"))
-    "routerai-anthropic")
-   ((equal provider "routerai") "routerai-openai")
-   ((equal provider "moonshotai") "moonshotai")
+   ((equal provider "routerai")
+    (if (equal protocol "anthropic") "routerai-anthropic" "routerai-openai"))
+   ((equal provider "moonshotai")
+    ;; Guessing the wire format from the provider name would send an
+    ;; anthropic-style body to an OpenAI endpoint; refuse a mixed row.
+    (unless (equal protocol "openai")
+      (error "generate-catalog: moonshotai uses the openai protocol, not %S"
+             protocol))
+    "moonshotai")
    (t (error "generate-catalog: no provider for %s/%s" provider protocol))))
 
 (defun szum-generate--slug (row id)
@@ -75,8 +88,10 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
          (reasoning (alist-get 'reasoning model))
          (levels (alist-get 'levels reasoning))
          (highest (alist-get 'highest reasoning))
-         (max-tokens (min szum-generate--max-tokens-cap
-                          (alist-get 'maxOutputTokens model))))
+         (ceiling (min (alist-get 'maxOutputTokens model)
+                       (or (cdr (assoc slug szum-generate--model-token-caps))
+                           most-positive-fixnum)))
+         (max-tokens (min szum-generate--max-tokens-cap ceiling)))
     (format (concat "    (%s\n"
                     "     :label %s\n"
                     "     :provider %s\n"
@@ -92,7 +107,7 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
             (prin1-to-string (szum-generate--wire-id provider-name id))
             max-tokens
             (alist-get 'contextWindow model)
-            (alist-get 'maxOutputTokens model)
+            ceiling
             (mapconcat #'prin1-to-string levels " ")
             (prin1-to-string highest))))
 
@@ -121,8 +136,9 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
      "  \"Model rows generated from the szum-dsh catalog.\n"
      "\n"
      "Each row is (ID . PLIST) for `szum-llm-models'; that variable documents\n"
-     "the fields.  A row also carries :max-output-tokens, the uncapped\n"
-     "completion ceiling, and the reasoning ladder as :reasoning-levels and\n"
+     "the fields.  A row also carries :max-output-tokens, the completion\n"
+     "ceiling the model can produce, and the reasoning ladder as\n"
+     ":reasoning-levels and\n"
      ":reasoning-highest.  Rows the resource does not describe, such as the\n"
      "hand-written DeepSeek entries, stay in `szum-llm-models'.  Wire ids\n"
      "follow the provider: RouterAI takes the catalog id, Moonshot takes the\n"
@@ -160,16 +176,26 @@ row."
 (defun szum-generate--validate (catalog)
   "Signal an error unless CATALOG is complete and self-consistent."
   (dolist (field '(source sourceCommit capturedAt))
-    (unless (alist-get field catalog)
-      (error "generate-catalog: catalog is missing %s" field)))
+    (let ((value (alist-get field catalog)))
+      (unless (and (stringp value) (not (string-empty-p value)))
+        (error "generate-catalog: catalog is missing %s" field))
+      ;; These are interpolated into the generated file; a newline would
+      ;; inject Lisp into a file that is then `require'd.
+      (when (string-match-p "[\r\n]" value)
+        (error "generate-catalog: %s must not contain a newline" field))))
   (let ((models (alist-get 'models catalog)))
     (unless (and (listp models) models)
       (error "generate-catalog: catalog has no models"))
     (let ((seen nil))
       (dolist (model models)
         (let ((row (alist-get 'row model))
+              (id (alist-get 'id model))
               (protocol (alist-get 'protocol model))
               (max-tokens (alist-get 'maxOutputTokens model)))
+          (unless (and (stringp row) (not (string-empty-p row)))
+            (error "generate-catalog: model has no non-empty row name"))
+          (unless (and (stringp id) (not (string-empty-p id)))
+            (error "generate-catalog: row %S has no non-empty id" row))
           (unless (member protocol '("openai" "anthropic"))
             (error "generate-catalog: row %S has unknown protocol %S"
                    row protocol))
@@ -181,7 +207,7 @@ row."
               (error "generate-catalog: row %S has no positive contextWindow"
                      row)))
           (szum-generate--validate-reasoning row model)
-          (let ((slug (szum-generate--slug row (alist-get 'id model))))
+          (let ((slug (szum-generate--slug row id)))
             (when (string-empty-p slug)
               (error "generate-catalog: row %S yields an empty id" row))
             (when (member slug seen)

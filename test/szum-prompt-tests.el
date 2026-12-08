@@ -76,16 +76,21 @@
   (should-error (szum-prompt-plan) :type 'user-error))
 
 (ert-deftest szum-prompt-test-heading-is-spelled-once ()
-  (let ((file (symbol-file 'szum-prompt-plan 'defun)))
-    (should file)
-    (should (= 1 (with-temp-buffer
-                   (insert-file-contents file)
-                   (goto-char (point-min))
-                   (let ((count 0))
-                     (while (search-forward
-                             "Additional instructions from the user:" nil t)
-                       (setq count (1+ count)))
-                     count)))))
+  ;; Scan every `lisp/*.el', not just the file that defines the heading:
+  ;; copying the literal into another module must fail this test.
+  (let* ((library (locate-library "szum-prompt"))
+         (directory (file-name-directory library))
+         (files (directory-files directory t "\\.el\\'"))
+         (hits nil))
+    (should library)
+    (should files)
+    (dolist (file files)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (goto-char (point-min))
+        (while (search-forward "Additional instructions from the user:" nil t)
+          (push (file-name-nondirectory file) hits))))
+    (should (equal hits '("szum-prompt.el"))))
   (should-not
    (string-match-p "Additional instructions"
                    (plist-get (szum-prompt-plan :constitution "C" :body "x")

@@ -16,17 +16,17 @@
 (require 'szum-comments)
 
 ;;;###autoload
-(defun szum-comments-region (beg end)
+(defun szum-comments-region ()
   "Rewrite and extend the comments in the region with an LLM.
 
 Comments get correct grammar and spelling plus the extra explanation a
 reader needs; code is left untouched.  Prompts for a model and for optional
-additional instructions."
-  (interactive
-   (if (use-region-p)
-       (list (region-beginning) (region-end))
-     (user-error "szum-comments-region: no active region")))
-  (szum-comments--run beg end "szum-comments-region"))
+additional instructions.  Only the accessible portion of the buffer is used,
+so narrowing restricts the rewrite."
+  (interactive)
+  (unless (use-region-p)
+    (user-error "szum-comments-region: no active region"))
+  (szum-comments--run (szum-transform-span-markers) "szum-comments-region"))
 
 (provide 'szum-comments-region)
 ;;; szum-comments-region.el ends here

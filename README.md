@@ -9,7 +9,7 @@ instead of once per command.
 
 | Package | File | Purpose |
 | --- | --- | --- |
-| `szum-llm` | `lisp/szum-llm.el` | Model registry and selection, OpenAI/Anthropic payloads, reasoning request plumbing, async transport, response classification, size guard |
+| `szum-llm` | `lisp/szum-llm.el` | Model registry and selection, OpenAI/Anthropic payloads, reasoning request plumbing, async transport, response classification, request budgets |
 | `szum-prompt` | `lisp/szum-prompt.el` | Prompt assembly: constitution, conventions, instructions, context and body into `:system` and `:user` strings |
 | `szum-transform` | `lisp/szum-transform.el` | Generic asynchronous span runner: region-or-buffer target, stale guard, atomic apply, result buffer, cancel |
 | `szum-comments` | `lisp/szum-comments.el` | `M-x szum-comments` — rewrite the comments of the whole buffer |
@@ -28,18 +28,31 @@ command supplies an apply function only when the reply needs parsing.
 
 ## Migration from the previous version
 
-Two public names were removed when the shared modules were extracted:
-`szum-comments-user-message` and `szum-comments-instructions-history`.
+The shared modules changed some public names and behaviours:
 
-- Build requests with `szum-prompt-plan` instead of
-  `szum-comments-user-message`.
-- Use `szum-prompt-instructions-history` instead of
-  `szum-comments-instructions-history`. One history is shared by every
-  command, so `M-p` recalls instructions across commands.
-- The result buffer is `*szum-transform result*`; it was
-  `*szum-comments result*`.
-- `szum-comments-cancel` is retained as an alias for
-  `szum-transform-cancel`.
+- `szum-comments-region` is now zero-arg. The old `(beg end)` arguments are
+  gone; interactive use is unchanged.
+- Every command honours narrowing: only the accessible portion of the buffer
+  is sent and replaced. `szum-comments` used to widen the buffer.
+- Comment replies are validated as one comment in the buffer's own syntax. A
+  reply block that would splice bare code under a comment is refused and the
+  whole reply is shown, not applied.
+- The apply path preserves the span's trailing whitespace as well as its
+  leading whitespace, and refuses a reply that normalises to nothing instead
+  of blanking the selection.
+
+Public surface removed: `szum-comments-user-message`,
+`szum-comments-instructions-history`, `szum-llm-truncated-p`,
+`szum-llm-max-output-budget`, the success plist's `:truncated` key (branch on
+`:outcome`), the truncation retry and the provider `:default-reasoning` flag.
+Use `szum-prompt-plan` for prompt assembly and
+`szum-prompt-instructions-history` for the shared instructions history (one
+history for every command, so `M-p` recalls instructions across commands);
+use `szum-llm-response-outcome` and `szum-llm-acceptable-p` for the reply
+verdict, and `szum-llm-output-ceiling` and `szum-llm-granted-tokens` for
+budgets. The result buffer is `*szum-transform result*`; it was
+`*szum-comments result*`. `szum-comments-cancel` is retained as an alias for
+`szum-transform-cancel`.
 
 ## Requirements
 
@@ -164,13 +177,13 @@ credentials:
  :reasoning-highest "max")
 ```
 
-`:max-tokens` is the base response budget. Generated rows keep it at 32768;
-`szum-text-deep` raises the request's budget when the expected answer is
-larger (see below). `:max-output-tokens` is the provider's advertised
-completion ceiling; `:context-window` is the model's context window, used by
-the size guard. The optional fields
-are absent on models that describe none of this, and a missing field never
-makes a row invalid.
+`:max-tokens` is a fallback ceiling for a legacy row that has no
+`:max-output-tokens` (the two hand-written DeepSeek rows use 16384).
+`:max-output-tokens` is the route's completion ceiling and normally the value
+a request asks for; `:context-window` bounds the whole request. A per-model
+cap can lower the ceiling: `glm-5.3` is capped at 131072 that way. The
+optional fields are absent on models that describe none of this, and a
+missing field never makes a row invalid.
 
 Selection ids are lowercase and hyphenated: the row name, plus the version
 from the model id when the row does not already carry one.  `Opus` with
@@ -222,6 +235,57 @@ applies that mapping and keeps `qwen4-max` as a stable selection id.
 `szum-llm-extract-text`; a new provider is one entry in
 `szum-llm-providers`.
 
+### Response budget
+
+The invariant is the same on every route, with no exceptions:
+
+```
+granted = min(ceiling, context-room)
+```
+
+`szum-llm-request-budget` computes it from the model's `:max-output-tokens`
+(a legacy row falls back to `:max-tokens`), the per-model cap, and the model's
+`:context-window` less the whole request — system prompt and payload, plus a
+small slack. The expected answer size, including the deep rewrite's 1.5x
+expansion, only decides whether the selection can fit at all; it never lowers
+the requested budget.
+
+The cap is always sent, never omitted, under the provider's own field name:
+`max_completion_tokens` for `routerai-openai`; `max_tokens` for `moonshotai`
+and both Anthropic-format providers (`deepseek-official` and
+`routerai-anthropic`). Omitting it makes an OpenAI-compatible proxy fall back
+to a small model default, which silently truncates.
+
+Ceilings in the shipped catalog: the three Claude rows request 200000;
+`qwen4-max` 393216; `grok-4.7` 450000; `glm-5.3` 131072 (a deliberate
+per-model cap, because the model tops out at 131072 even though RouterAI
+accepted 200000 there); the remaining RouterAI rows sit between 32768 and
+200000. The hand-written DeepSeek rows have 16384, where `:max-tokens`
+doubles as the ceiling.
+
+These ceilings are grounded in eight short live RouterAI calls on 2026-12-08:
+`opus-5.5`, `fable-5.2` and `sonnet-5.5` each accepted `max_tokens: 200000`;
+`glm-5.3` accepted 131072 and 200000; the Anthropic adaptive-thinking request
+(`thinking` plus `output_config.effort`) and the OpenAI `reasoning_effort`
+parameter were accepted; every call returned HTTP 200 with a complete answer
+(`end_turn`/`stop`). The earlier 128000 cap on the Claude rows was a
+precaution, not a provider limit.
+
+A reply truncated at the granted budget is never applied: it is shown in
+`*szum-transform result*` with the header `not applied: truncated at N tokens`.
+There is no escalation and no second request; the maximum was already asked
+for, so a truncated reply cannot be completed within the route's budget.
+
+The timeout derives from the granted budget: `szum-llm-timeout` seconds plus
+`szum-llm-timeout-per-ktoken` per 1000 tokens of input estimate plus granted
+budget, capped at `szum-llm-timeout-max`. With the defaults that is
+`60 + ceil(20 * (input-tokens + granted) / 1000)`, capped at 1800, where input
+tokens are estimated at one token per four characters for the system prompt
+plus the payload. With a 1 KB selection and a 0.5 KB system prompt, a
+200000-token ceiling computes about 4070 s and is capped to 1800 s; a
+16384-token DeepSeek request computes 396 s; `gemini-4-carbon`'s 32768-token
+ceiling computes 724 s.
+
 ### Reasoning levels
 
 A model that exposes reasoning carries an ordered ladder, lowest to highest:
@@ -246,9 +310,14 @@ A command that requests no level adds no reasoning entries at all, so the
 provider's own default applies. The `szum-text` and `szum-comments` commands
 send no reasoning parameters.
 
-The body shape above was checked against the request bodies the installed
-pi-ai build generates. RouterAI's server-side interpretation of
-`output_config.effort` was not verified over the network.
+The request body shape follows the installed DSH/pi-ai build, and the live
+RouterAI calls above confirmed the parameters are accepted: the Anthropic
+route returns a thinking block and a complete answer when adaptive thinking
+is requested, and the OpenAI route returns reasoning content with
+`reasoning_effort`. Whether a model reasons when no level is requested
+varies per model — in the probes `fable-5.2` and `glm-5.3` produced reasoning
+unasked while `opus-5.5` and `sonnet-5.5` did not — so no route-level default
+is assumed.
 
 ## Usage
 
@@ -276,6 +345,8 @@ The request runs asynchronously, so Emacs stays usable. When the answer
 arrives the target span is replaced in place; a single `undo` restores the
 previous text. An answer that must not be applied (cut off, refused, or
 stopped for another reason) is shown in `*szum-transform result*` instead.
+Only the accessible portion of the buffer is used, so narrowing restricts
+what is sent and replaced.
 
 ### Comment rewriting
 
@@ -292,11 +363,17 @@ fn add(a: i32, b: i32) -> i32 {
 ```
 
 The model answers with one block per id: the same `@N` line, the rewritten
-comment, then `--`. The client parses the reply line by line, checks that
-every block still starts with a comment delimiter, and splices each comment
-back into its own span. A comment whose id is missing from the reply is left
-byte-identical. Because only comment spans are written, this path cannot
-change code.
+comment, then `--`. A block is accepted only if it is one comment in the
+buffer's own syntax: a line-comment reply must start every non-blank line
+with the comment opener, and a block-comment reply must be a single properly
+closed block. Bare code spliced under a comment is refused and the whole
+reply is shown instead of applied. The line-vs-block style is read from the
+buffer's syntax table, so Haskell `{- | ... -}` works. Accepted blocks are
+spliced back into their own spans; a comment whose id is missing from the
+reply is left byte-identical. Because only comment spans are written, this
+path cannot change code. When a mode installs its comment syntax through
+`syntax-propertize`, the validator falls back to the `comment-end` rule and
+then to the line rule.
 
 Comments matching `szum-comments-protected-comment-regexps` — shebangs,
 Emacs modelines, SPDX and copyright notices, pragmas, lint directives — are
@@ -315,16 +392,16 @@ about 1.5 times its original length, following the additional instructions.
 That ratio is an instruction to the model, not a check on the reply.
 
 Both act on the active region, or on the whole buffer when no region is
-active. The answer replaces the target span atomically, and the reply is
-unfenced unless the original span is itself a fenced block. Before any
-request, both compute a coarse token estimate — `szum-llm-estimate-tokens`,
-one token per four characters — and adjust the response budget through
-`szum-llm-request-budget`:
-`szum-text-deep` raises it for the expected 1.5x answer, capped by the
-model's `:max-output-tokens`, and both reject a selection whose estimated
-input plus output would not fit `:context-window` or the output ceiling.
-`szum-text-deep` refuses the two DeepSeek rows because they advertise no
-reasoning levels:
+active; narrowing restricts the span. The answer replaces the target span
+atomically, and the reply is unfenced unless the original span is itself a
+fenced block. Before any request, both build the prompt plan and size the
+request with `szum-llm-request-budget`, counting the system prompt and the
+payload against the model's context window. Both request the largest budget
+the route accepts; the expected size (1.5x for the deep rewrite, 1.0
+otherwise) is used only to refuse a selection that cannot fit. For a given
+selection the two commands normally ask for the same ceiling, and the deep
+command simply refuses earlier on large selections. `szum-text-deep` also
+refuses a model with no reasoning levels:
 
 ```
 szum-llm: model deepseek-v4-pro advertises no reasoning levels; choose a model that does (e.g. opus-5.5, fable-5.2, astra-6.2)
@@ -395,8 +472,12 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
   error in a mode without comment syntax (its whole-span fallback), while in a
   comment-mode buffer it reports `szum-comments: no comments found` as a
   message when nothing unprotected can be sent.
+- The target span is captured as markers before any prompt, so text inserted
+  or deleted while a prompt is open moves the request and the replacement
+  with the selection instead of leaving a stale region.
 - In the comment-extraction path only matched comment spans are written, so
-  code cannot change. A reply block that does not look like a comment is
+  code cannot change. A reply block that is not exactly one comment in the
+  buffer's syntax (bare code under a comment, an unterminated block) is
   rejected and the whole reply is shown instead of being applied.
 - A non-2xx response leaves the buffer untouched and reports the provider's
   error message.
@@ -405,16 +486,19 @@ is the entry point, so new languages are one `cond` arm plus one rule string.
   Only complete and unknown replies are applied; a truncated, refused or
   otherwise stopped reply is shown in `*szum-transform result*` and never
   applied, so a partial answer cannot damage the buffer.
+- A truncated reply is never applied: it is shown in
+  `*szum-transform result*` and the buffer is untouched (see Response budget
+  above).
 - The replacement is atomic and one `undo` restores the previous text. For the
   plain-rewrite path (both text commands and the whole-span comment fallback)
-  the replaced span keeps its exact leading ASCII whitespace whatever the
-  model returns — space, tab, newline, carriage return, form feed and
-  vertical tab; leading Unicode spaces such as U+00A0 and U+3000 are not
-  preserved — the model's own leading whitespace is dropped, and the reply
-  takes
-  the span's trailing-newline shape (exactly one newline when the span ends
-  with one, none otherwise). The prompt still sends the selected text
-  trimmed.
+  the replaced span keeps its leading ASCII whitespace verbatim — space, tab,
+  newline, carriage return, form feed and vertical tab; leading Unicode
+  spaces such as U+00A0 and U+3000 are not preserved — and its trailing
+  whitespace shape: one newline plus the indentation after it when the span
+  ends in a newline, otherwise the trailing whitespace run. The reply's own
+  edge whitespace is dropped. A reply that normalises to whitespace only is
+  refused and shown, so it cannot blank the selection. The prompt still sends
+  the selected text trimmed.
 - Spans below 8192 characters (the larger of the selection and the reply)
   go through `replace-buffer-contents`, whose refined diff is time- and
   cost-bounded (0.5 s and 10000 comparison costs). At 8192 or above, the span
@@ -459,17 +543,28 @@ stub the network; set it with `setq`).
 ```sh
 make test      # ERT suite, no network
 make compile   # byte-compile, warnings visible
+make smoke     # one optional live request, never part of make test
 ```
 
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
-its own test file and needs no registration. The suite runs 151 tests (48
-llm, 11 prompt, 27 transform, 40 comments, 25 text) and covers payloads and
-headers for both wire formats, reasoning payloads per format, response
-classification, error reporting, token estimates and the request-budget
-guard, Markdown-fence stripping, secret resolution, prompt assembly, the
-transform runner (targets, stale answers, cancellations, edge whitespace,
-atomic apply, the wholesale path), and both comment and text commands end to
-end with a stubbed transport.
+its own test file and needs no registration. `test/szum-test-helpers.el`
+holds shared fixtures and is deliberately not a suite: the runner matches
+only `szum-*-tests.el`. The suite runs 191 tests (61 llm, 11 prompt, 37
+transform, 51 comments, 31 text) and covers payloads and headers for both wire
+formats, reasoning payloads per format, response classification, error
+reporting, token estimates and the request-budget arithmetic, Markdown-fence
+stripping, secret resolution, prompt assembly, the transform runner (span
+markers, stale answers, cancellations, edge whitespace, atomic apply, the
+wholesale path), and both comment and text commands end to end with a stubbed
+transport.
+
+`make smoke` makes one real request with the configured credential and checks
+that the answer comes back `:complete`. It is manual and optional, never part
+of `make test`, and skips cleanly with exit status 0 when no credential is
+available. `SZUM_SMOKE_MODEL` selects the model (default `deepseek-flash`) and
+`SZUM_SMOKE_TIMEOUT` bounds the wait in seconds (default 120). It prints the
+outcome and the granted response budget, and exits non-zero unless the answer
+was complete.
 
 ## Limitations
 
@@ -482,41 +577,38 @@ end with a stubbed transport.
   keeps running until it completes or reaches its timeout, up to
   `szum-llm-timeout-max` (1800 s by default); the curl child is not killed.
 - The size guard and the deadline use a coarse estimate of one token per four
-  characters, not a tokenizer. The guard counts only the selected text, not
-  the system prompt, constitution or additional instructions, so a selection
-  at the boundary can pass the guard and still be rejected or cut off by the
-  provider.
+  characters, not a tokenizer. The guard counts the system prompt and the
+  payload against the context window, so estimate error can still let a
+  boundary-large selection exceed the model's real limit.
 - A reply with no stop reason is classified `:unknown` and is applied. A
   provider or proxy that strips the stop reason from a truncated body would
   therefore let a cut-off answer through.
-- `szum-text-deep` raises the response budget to fit the expected answer, but
-  a reply can still be cut off at the ceiling; a cut-off reply is shown, never
-  applied.
-- The deadline grows with the request: `szum-llm-timeout` seconds as a floor,
-  plus `szum-llm-timeout-per-ktoken` per 1000 tokens of estimated work, capped
-  at `szum-llm-timeout-max`.  A 1 KB whole-span request gets about 90 s, a
-  40 KB one about 590 s; the comment-extraction path is far smaller.
+- Every request asks for the largest budget the route accepts (and the
+  context window leaves), so a reply can still be truncated at that ceiling;
+  a truncated reply is shown and never applied.
+- A maximum-budget request can reach the `szum-llm-timeout-max` ceiling
+  (1800 s by default); rows with smaller ceilings finish sooner.
 - The normal comment path sends comments plus two lines of context each, not
   the whole file. A mode without comment syntax falls back to sending the
-  whole span; the comment commands do not run the text size guard, so a very
-  large file in such a mode can exceed a model's context window.
+  whole span, whose size is then checked like any other request.
 - No side-by-side diff preview; undo is the review mechanism.
 - Only text responses are read; tool calls and images are ignored.
-- Extraction of request bodies follows the DSH/pi-ai request shape; how
-  providers interpret the reasoning parameters was not verified over the
-  network.
+- The wire shape of the request follows the DSH/pi-ai build; the live probes
+  confirmed RouterAI accepts the reasoning parameters, but other providers
+  were not probed.
 
 ## Layout
 
 ```
 lisp/szum-llm-credentials.el   secret resolution (internal)
 lisp/szum-llm-catalog.el       generated model rows (internal)
-lisp/szum-llm.el               registry, wire formats, transport, response classification, size guard
+lisp/szum-llm.el               registry, wire formats, transport, response classification, budgets
 lisp/szum-prompt.el            prompt assembly
 lisp/szum-transform.el         async span runner, atomic apply, result buffer, cancel
-lisp/szum-comments.el          comment scan/parse, constitutions, comment commands
+lisp/szum-comments.el          comment scan/parse/validation, constitutions, comment commands
 lisp/szum-comments-region.el   region comment command
 lisp/szum-text.el              text and deep-text commands
 scripts/generate-catalog.el    catalog generator
-test/                          ERT suite (auto-discovered)
+scripts/smoke-test.el          optional one-request live check (make smoke)
+test/                          ERT suite (auto-discovered); szum-test-helpers.el holds shared fixtures
 ```

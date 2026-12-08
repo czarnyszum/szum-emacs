@@ -19,10 +19,11 @@
 ;; supplies, and runs at the highest reasoning level the chosen model
 ;; advertises.
 ;;
-;; Both report through the shared runner: an answer truncated at the token
-;; budget, refused by the model or stopped for any other reason is shown in
-;; `*szum-transform result*' instead of being applied, and
-;; `M-x szum-transform-cancel' abandons a request in flight.
+;; Both report through the shared runner: every request asks for the most the
+;; route accepts, and an answer that cannot be applied (truncated, refused or
+;; stopped) never replaces the text; the user gets a message and the answer is
+;; kept in `*szum-transform result*'.  `M-x szum-transform-cancel' abandons a
+;; request in flight.
 ;;
 ;; This file holds only the constitutions (system prompts) and the two command
 ;; bodies.  `szum-prompt' assembles the request, `szum-transform' owns the
@@ -102,22 +103,26 @@ by `szum-text-deep-constitution'.")
 
 (defun szum-text--run (beg end command spec constitution instructions expansion)
   "Ask SPEC to rewrite BEG..END and replace the span with the answer.
-COMMAND names the command in the request, in messages and in the result
-buffer.  CONSTITUTION is the command's system prompt.  INSTRUCTIONS is the
-optional additional-instructions string, nil for none.  EXPANSION is the
-expected output/input ratio used by `szum-llm-request-budget': 1.0 for a
-same-size edit, `szum-text--deep-expansion' for the deep rewrite.
+BEG and END are markers from `szum-transform-span-markers', or positions for a
+programmatic call.  COMMAND names the command in the request, in messages and
+in the result buffer.  CONSTITUTION is the command's system prompt.
+INSTRUCTIONS is the optional additional-instructions string, nil for none.
+EXPANSION is the expected output/input ratio used by
+`szum-llm-request-budget': 1.0 for a same-size edit,
+`szum-text--deep-expansion' for the deep rewrite.
 
-Build the adjusted request budget and the prompt plan before dispatching, so
-a size-guard `user-error' or a blank selection fails before anything is sent,
-then hand the task to `szum-transform-run'.  The task carries no :apply, so
-the runner replaces the span with the normalised reply.  No buffer edit
-happens here."
+Build the prompt plan first, then size the request with the plan's system
+prompt counted against the model's context window through
+`szum-llm-request-budget'.  A size-guard `user-error' or a blank selection
+therefore fails before anything is sent.  The task carries no :apply, so the
+runner replaces the span with the normalised reply.  No buffer edit happens
+here."
   (let* ((source (buffer-substring-no-properties beg end))
-         (spec (szum-llm-request-budget spec source expansion))
          (plan (szum-prompt-plan :constitution constitution
                                  :instructions instructions
-                                 :body source)))
+                                 :body source))
+         (spec (szum-llm-request-budget spec source expansion
+                                        (plist-get plan :system))))
     (szum-transform-run
      beg end
      (list :command command
@@ -132,21 +137,31 @@ Fix grammar, spelling and punctuation and make the text clearer without
 changing its meaning.  Prompt for a model, then replace the original text
 atomically; one `undo' restores it.
 
-An answer cut off at the token budget, or stopped for a reason other than
-normal completion, is shown in `*szum-transform result*' instead of being
-applied, so a partial answer cannot mangle the buffer."
+The target span is captured as markers before the model prompt, so text
+inserted or deleted while the prompt is open keeps the request and the
+replacement aligned with the selection.  The request asks for the most the
+route accepts; an answer that cannot be applied (truncated, refused or
+stopped) never replaces the text, and is shown in `*szum-transform result*'
+instead."
   (interactive)
-  (let* ((span (szum-transform-region-or-buffer))
+  (let* ((span (szum-transform-span-markers))
          (spec (szum-llm-model-spec (szum-llm-select-model))))
-    (szum-text--run (nth 0 span) (nth 1 span) "szum-text" spec
+    (szum-text--run (car span) (cdr span) "szum-text" spec
                     szum-text-constitution nil 1.0)))
 
 ;;;###autoload
-(defun szum-text-deep (model instructions)
+(defun szum-text-deep (model instructions &optional span)
   "Rewrite the active region, or the whole buffer, in depth.
 MODEL is a model id from `szum-llm-models', chosen interactively the way the
 other szum commands choose one.  INSTRUCTIONS is additional guidance for the
 rewrite (a string; blank or nil is allowed).
+
+SPAN is the target span as the cons of markers returned by
+`szum-transform-span-markers'.  The interactive form captures it before the
+model and instructions prompts, so the answer replaces the text that was
+selected when the command started, even if the region is deactivated or the
+buffer is edited while a prompt is open.  A programmatic call may omit SPAN;
+it is then resolved immediately.
 
 The rewrite improves the style and expands the text to about 1.5 times its
 length, honouring INSTRUCTIONS, and it runs at the highest reasoning level
@@ -157,12 +172,14 @@ Signal `user-error' when MODEL advertises no reasoning levels, when the text
 cannot fit the model's context window at the expected expansion, or when the
 selection is blank.  These checks run before any request is sent, so a
 rejected call leaves nothing pending."
-  (interactive (list (szum-llm-select-model)
-                     (szum-prompt-read-instructions
-                      "Additional instructions: ")))
-  (let* ((span (szum-transform-region-or-buffer))
+  (interactive (let ((span (szum-transform-span-markers)))
+                 (list (szum-llm-select-model)
+                       (szum-prompt-read-instructions
+                        "Additional instructions: ")
+                       span)))
+  (let* ((span (or span (szum-transform-span-markers)))
          (spec (szum-llm-with-max-reasoning (szum-llm-model-spec model))))
-    (szum-text--run (nth 0 span) (nth 1 span) "szum-text-deep" spec
+    (szum-text--run (car span) (cdr span) "szum-text-deep" spec
                     szum-text-deep-constitution instructions
                     szum-text--deep-expansion)))
 

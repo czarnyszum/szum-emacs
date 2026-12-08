@@ -301,35 +301,134 @@ else is ignored.  Malformed or unterminated records are dropped."
         (push line lines))))
     (nreverse records)))
 
+(defun szum-comments--occurrences (needle haystack)
+  "Return the number of non-overlapping occurrences of NEEDLE in HAYSTACK."
+  (let ((start 0)
+        (count 0))
+    (while (string-match (regexp-quote needle) haystack start)
+      (setq count (1+ count)
+            start (match-end 0)))
+    count))
+
+(defun szum-comments--reply-opens (comment)
+  "Return the prefixes that mark a reply line as a comment for COMMENT.
+
+They are the comment's own opener, the trimmed `comment-start', and (in
+Haskell) a block-comment opener."
+  (let ((open (and comment (plist-get comment :open)))
+        (fallback (and comment-start (string-trim comment-start))))
+    (append (and open (not (string-empty-p open)) (list open))
+            (and fallback (not (string-empty-p fallback)) (list fallback))
+            (and (eq (szum-comments-language) 'haskell) (list "{-")))))
+
+(defun szum-comments--reply-line-opens (comment)
+  "Return the prefixes every line of a line-comment reply for COMMENT needs.
+
+This is `szum-comments--reply-opens' without the Haskell block opener: a reply
+that parses as line comments must keep using a line comment on every line."
+  (let ((open (and comment (plist-get comment :open)))
+        (fallback (and comment-start (string-trim comment-start))))
+    (append (and open (not (string-empty-p open)) (list open))
+            (and fallback (not (string-empty-p fallback)) (list fallback)))))
+
+(defun szum-comments--starts-like-comment-p (line opens)
+  "Return non-nil when LINE, after its indentation, starts with one of OPENS."
+  (let ((body (string-trim-left line)))
+    (seq-some (lambda (open) (string-prefix-p open body)) opens)))
+
+(defun szum-comments--reply-style (text)
+  "Return the comment style TEXT starts in the buffer's syntax.
+
+One of `line', `block', `unterminated', or nil when TEXT does not start a
+comment.  TEXT is parsed in a temporary buffer with the current syntax table,
+plus a sentinel newline that terminates a line comment, so `comment-end' is
+not consulted: a language whose block comments exist only in the syntax table
+is still recognized."
+  (let ((table (syntax-table)))
+    (with-temp-buffer
+      (set-syntax-table table)
+      (insert (or text "") "\n")
+      (goto-char (point-min))
+      (skip-chars-forward " \t\n\r\f\v")
+      (cond
+       ((eobp) nil)
+       ((forward-comment 1) (if (eq (char-before) ?\n) 'line 'block))
+       ((nth 4 (syntax-ppss (point-max))) 'unterminated)
+       (t nil)))))
+
+(defun szum-comments--one-complete-comment-p (text)
+  "Return non-nil when TEXT is exactly one complete block comment.
+
+TEXT is parsed in the buffer's syntax with a sentinel newline.  It must open a
+comment at its first non-blank character, that comment must close, and nothing
+but whitespace may follow it.  A missing closer or a second comment or any
+bare text therefore fails."
+  (let ((table (syntax-table)))
+    (with-temp-buffer
+      (set-syntax-table table)
+      (insert (or text "") "\n")
+      (goto-char (point-min))
+      (skip-chars-forward " \t\n\r\f\v")
+      (when (and (not (eobp))
+                 (forward-comment 1))
+        (skip-chars-forward " \t\n\r\f\v")
+        (and (eobp)
+             (not (nth 4 (syntax-ppss (point-max)))))))))
+
+(defun szum-comments--check-line-reply (id text comment)
+  "Signal unless every non-blank line of TEXT is a line comment for COMMENT."
+  (let ((opens (szum-comments--reply-line-opens comment)))
+    (dolist (line (cdr (split-string text "\n")))
+      (unless (or (string-empty-p (string-trim line))
+                  (szum-comments--starts-like-comment-p line opens))
+        (error "reply block @%d has a line that is not a comment: %S"
+               id (string-trim line))))))
+
 (defun szum-comments--validate-reply (comments parsed)
   "Return validated (COMMENT . TEXT) pairs for PARSED.
 
-COMMENTS is the numbered list sent in the request.  Every block must,
-after trimming, still start with its original comment opener, with
-`comment-start', or (in Haskell) with `{-`.  A block that fails signals
-an error so the caller can show the whole reply and apply nothing."
-  (let ((fallback (and comment-start (string-trim comment-start)))
-        (haskell (eq (szum-comments-language) 'haskell))
-        (seen nil)
-        (validated nil))
+COMMENTS is the numbered list sent in the request.  Every block must still be
+one comment in the shape the buffer uses: its first line must start with the
+comment's own opener, with `comment-start', or (in Haskell) with `{-`, and the
+rest of the block is checked in the style its own text parses as:
+a block comment must be exactly one complete comment in the buffer's syntax
+\(starts with the opener, ends with its closing delimiter, and that delimiter
+occurs once), while a line-comment reply must start every non-blank line with
+a line-comment delimiter.  A line of bare code is refused in both styles.  A
+block that fails signals an error so the caller can show the whole reply and
+apply nothing."
+  (let* ((end (and comment-end (string-trim comment-end)))
+         (seen nil)
+         (validated nil))
     (dolist (entry parsed)
       (let* ((id (car entry))
              (text (string-trim (cdr entry)))
              (comment (and (> id 0)
                            (<= id (length comments))
                            (nth (1- id) comments)))
-             (open (and comment (plist-get comment :open))))
+             (opens (szum-comments--reply-opens comment)))
         (when (memq id seen)
           (error "reply repeats block @%d" id))
         (push id seen)
-        (unless (or (and open
-                         (not (string-empty-p open))
-                         (string-prefix-p open text))
-                    (and fallback
-                         (not (string-empty-p fallback))
-                         (string-prefix-p fallback text))
-                    (and haskell (string-prefix-p "{-" text)))
+        (unless (szum-comments--starts-like-comment-p text opens)
           (error "reply block @%d does not start like a comment" id))
+        (pcase (szum-comments--reply-style text)
+          ('block
+           (unless (szum-comments--one-complete-comment-p text)
+             (error "reply block @%d is not one complete comment" id)))
+          ('unterminated
+           (error "reply block @%d is not one complete comment" id))
+          ('line
+           (szum-comments--check-line-reply id text comment))
+          (_
+           ;; The syntax table cannot classify TEXT (a mode may install its
+           ;; comment syntax with `syntax-propertize'): fall back to the
+           ;; `comment-end' rule, then to the line rule.
+           (if (and end (not (string-empty-p end)))
+               (unless (and (string-suffix-p end text)
+                            (= 1 (szum-comments--occurrences end text)))
+                 (error "reply block @%d is not one complete comment" id))
+             (szum-comments--check-line-reply id text comment))))
         (when comment
           (push (cons comment text) validated))))
     (nreverse validated)))
@@ -343,6 +442,7 @@ atomically through `szum-transform-replace-spans'; trailing whitespace is
 stripped because the newline after a comment lies outside its span."
   (let ((plan (szum-prompt-plan
                :constitution szum-comments-comment-constitution
+               :conventions (szum-comments--language-rule)
                :instructions instructions
                :body (szum-comments--request-records comments))))
     (list :system (plist-get plan :system)
@@ -363,36 +463,55 @@ stripped because the newline after a comment lies outside its span."
                           (string-trim-right (cdr pair)))))
                 validated)))))))
 
-(defun szum-comments--run (begin end command)
-  "Rewrite the comments between BEGIN and END, reporting as COMMAND.
+(defun szum-comments--run (span command)
+  "Rewrite the comments in SPAN, reporting as COMMAND.
 
-Prompt for the model and for optional additional instructions, build the
-task for the whole span or for the scanned comments, and hand it to
-`szum-transform-run'.  A mode without comment syntax falls back to the
-whole-span request; a span with no comments that may be sent reports that
-and returns without a request."
-  (let* ((model (szum-llm-select-model))
-         (spec (szum-llm-model-spec model))
-         (instructions (szum-prompt-read-instructions)))
+SPAN is the cons of markers returned by `szum-transform-span-markers',
+resolved before any prompt so it follows the text when the user edits while a
+prompt is open.  Prompt for the model and for optional additional
+instructions, build the task for the whole span or for the scanned comments,
+and hand it with its request budget to `szum-transform-run'.  A mode without
+comment syntax falls back to the whole-span request; a span with no comments
+that may be sent reports that and returns without a request."
+  (let ((model (szum-llm-select-model))
+        (instructions (szum-prompt-read-instructions)))
     (if (null comment-start)
-        (szum-transform-run
-         begin end
-         (append (list :command command :spec spec)
-                 (szum-comments--whole-span-task
-                  (buffer-substring-no-properties begin end) instructions)))
+        (szum-comments--dispatch
+         span
+         (szum-comments--whole-span-task
+          (buffer-substring-no-properties (car span) (cdr span))
+          instructions)
+         model command)
       (let ((comments
              (seq-remove
               (lambda (comment)
                 (szum-comments--protected-comment-p
                  (plist-get comment :text)))
-              (szum-comments--scan-comments begin end))))
+              (szum-comments--scan-comments
+               (marker-position (car span))
+               (marker-position (cdr span))))))
         (if comments
-            (szum-transform-run
-             begin end
-             (append (list :command command :spec spec)
-                     (szum-comments--records-task (current-buffer) comments
-                                                  instructions)))
+            (szum-comments--dispatch
+             span
+             (szum-comments--records-task (current-buffer) comments
+                                          instructions)
+             model command)
           (message "%s: no comments found" command))))))
+
+(defun szum-comments--dispatch (span task model command)
+  "Run TASK for SPAN as COMMAND using MODEL and its granted response budget.
+
+The system prompt counts against the model's context window, so the budget is
+granted only after the prompt plan is built.  `szum-llm-request-budget'
+signals `user-error' before any request when the span cannot fit."
+  (let ((spec (szum-llm-request-budget
+               (szum-llm-model-spec model)
+               (plist-get task :user)
+               nil
+               (plist-get task :system))))
+    (szum-transform-run
+     (car span) (cdr span)
+     (append (list :command command :spec spec) task))))
 
 ;;;###autoload
 (defun szum-comments ()
@@ -400,15 +519,14 @@ and returns without a request."
 
 Comments get correct grammar and spelling plus the extra explanation a
 reader needs; code is left untouched.  Prompts for a model and for optional
-additional instructions.
+additional instructions.  Only the accessible portion of the buffer is used,
+so narrowing restricts the rewrite.
 
 An answer cut off at the token budget, or stopped for any reason other than
 normal completion, is shown in `*szum-transform result*' instead of being
 applied, so a partial answer cannot truncate the buffer."
   (interactive)
-  (save-restriction
-    (widen)
-    (szum-comments--run (point-min) (point-max) "szum-comments")))
+  (szum-comments--run (szum-transform-span-markers) "szum-comments"))
 
 ;;;###autoload
 (defun szum-comments-cancel ()

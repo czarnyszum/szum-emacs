@@ -44,7 +44,8 @@
     (should (= (length messages) 1))
     (should (equal (alist-get 'role (car messages)) "user"))
     (should (equal (alist-get 'content (car messages)) "TEXT"))
-    (should (integerp (alist-get 'max_tokens json)))))
+    ;; The cap is always present, even for a row with no ceiling.
+    (should (= (alist-get 'max_tokens json) 16384))))
 
 (ert-deftest szum-llm-test-payload-openai ()
   (let* ((payload (szum-llm-build-payload szum-llm-tests--openai "SYS" "TEXT"))
@@ -56,7 +57,29 @@
     (should (equal (mapcar (lambda (message) (alist-get 'role message)) messages)
                    '("system" "user")))
     (should (equal (alist-get 'content (car messages)) "SYS"))
-    (should (equal (alist-get 'content (cadr messages)) "TEXT"))))
+    (should (equal (alist-get 'content (cadr messages)) "TEXT"))
+    ;; The RouterAI OpenAI route takes the cap under its own field name.
+    (should (= (alist-get 'max_completion_tokens json) 32768))
+    (should-not (alist-get 'max_tokens json))))
+
+(ert-deftest szum-llm-test-payload-cap-field-per-provider ()
+  (dolist (id '("kimi-k3" "opus-5.5" "deepseek-v4-pro"))
+    (let ((json (szum-llm-parse-json
+                 (json-encode (szum-llm-build-payload
+                               (szum-llm-model-spec id) "SYS" "TEXT")))))
+      (should (integerp (alist-get 'max_tokens json)))
+      (should-not (alist-get 'max_completion_tokens json))))
+  ;; Even a spec with no token limits at all sends the default cap.
+  (let ((json (szum-llm-parse-json
+               (json-encode (szum-llm-build-payload
+                             (list :format 'openai :model "m"
+                                   :max-tokens-field "max_completion_tokens")
+                             "s" "t")))))
+    (should (= (alist-get 'max_completion_tokens json) 4096)))
+  (let ((json (szum-llm-parse-json
+               (json-encode (szum-llm-build-payload
+                             (list :format 'openai :model "m") "s" "t")))))
+    (should (= (alist-get 'max_tokens json) 4096))))
 
 (ert-deftest szum-llm-test-extract-text-openai ()
   (should (equal (szum-llm-extract-text
@@ -185,7 +208,8 @@ STOP nil means the response reports no stop reason."
                   ("stop_reason" . "max_tokens"))))
          (result (cdr (szum-llm--interpret-response 'anthropic 200 body))))
     (should (eq (plist-get result :outcome) :truncated))
-    (should (plist-get result :truncated))))
+    ;; Truncation is encoded once, in :outcome.
+    (should-not (plist-get result :truncated))))
 
 (ert-deftest szum-llm-test-catalog-size ()
   (should (= 16 (length szum-llm-catalog))))
@@ -210,6 +234,15 @@ STOP nil means the response reports no stop reason."
         (should-not (string-empty-p level)))
       (should (member highest levels))
       (should (= (plist-get plist :max-tokens) (min 32768 output))))))
+
+(ert-deftest szum-llm-test-catalog-ceiling-caps ()
+  (dolist (case '(("opus-5.5" . 200000) ("fable-5.2" . 200000)
+                  ("sonnet-5.5" . 200000) ("glm-5.3" . 131072)
+                  ("qwen4-max" . 393216) ("grok-4.7" . 450000)
+                  ("kimi-k3" . 200000)))
+    (should (= (plist-get (cdr (assoc (car case) szum-llm-catalog))
+                          :max-output-tokens)
+               (cdr case)))))
 
 (ert-deftest szum-llm-test-every-model-resolves ()
   (dolist (id (szum-llm-model-ids))
@@ -363,13 +396,190 @@ STOP nil means the response reports no stop reason."
       (szum-llm-select-model))
     (should (equal default "opus-5.5"))))
 
-(ert-deftest szum-llm-test-timeout-scales-with-size ()
-  (let* ((spec (list :max-tokens 16384))
-         (small (szum-llm-timeout-for (make-string 1000 ?x) spec))
-         (large (szum-llm-timeout-for (make-string 40000 ?x) spec)))
-    (should (>= small szum-llm-timeout))
-    (should (< small large))
-    (should (<= large szum-llm-timeout-max))))
+(ert-deftest szum-llm-test-estimate-tokens ()
+  (should (= 0 (szum-llm-estimate-tokens "")))
+  (should (= 1 (szum-llm-estimate-tokens "abcd")))
+  (should (= 2 (szum-llm-estimate-tokens "abcde"))))
+
+(ert-deftest szum-llm-test-spec-label ()
+  (should (equal (szum-llm-spec-label (list :label "L" :model "M")) "L"))
+  (should (equal (szum-llm-spec-label (list :model "M")) "M"))
+  (should (equal (szum-llm-spec-label nil) "model")))
+
+(ert-deftest szum-llm-test-output-ceiling-and-granted-tokens ()
+  (let ((spec (list :max-tokens 5000 :max-output-tokens 200000)))
+    (should (= (szum-llm-output-ceiling spec) 200000))
+    (should (= (szum-llm-granted-tokens spec) 5000)))
+  ;; A legacy row: the configured budget doubles as the ceiling.
+  (let ((spec (szum-llm-model-spec "deepseek-v4-pro")))
+    (should (= (szum-llm-output-ceiling spec) 16384))
+    (should (= (szum-llm-granted-tokens spec) 16384)))
+  ;; Nothing advertised at all: the single default is the last resort.
+  (should (= (szum-llm-output-ceiling nil) 4096))
+  (should (= (szum-llm-granted-tokens nil) 4096)))
+
+(ert-deftest szum-llm-test-request-budget-always-grants-ceiling ()
+  ;; The configured :max-tokens is not a floor: granted is the ceiling even
+  ;; for a tiny request, because a fixed budget only invites truncation.
+  (let* ((spec (list :label "plain" :max-tokens 32768
+                     :max-output-tokens 200000 :context-window 1000000))
+         (adjusted (szum-llm-request-budget spec (make-string 400 ?x) 1.0)))
+    (should (= (plist-get adjusted :max-tokens) 200000))
+    (should (= (plist-get spec :max-tokens) 32768))))
+
+(ert-deftest szum-llm-test-request-budget-clamped-by-context-room ()
+  ;; 160000 characters are 40000 input tokens and 1000 are slack, leaving
+  ;; 59000 tokens of context room; that is the grant, below the ceiling.
+  (let* ((spec (list :label "plain" :max-tokens 32768
+                     :max-output-tokens 200000 :context-window 100000))
+         (adjusted (szum-llm-request-budget spec (make-string 160000 ?x) 1.0)))
+    (should (= (plist-get adjusted :max-tokens) 59000))))
+
+(ert-deftest szum-llm-test-request-budget-reasoning-grants-ceiling ()
+  (let ((spec (append (szum-llm-model-spec "opus-5.5") '(:reasoning "max"))))
+    ;; 10 KB of text is 2560 tokens, plus a 1200-character system prompt.
+    (should (= (plist-get (szum-llm-request-budget
+                          spec (make-string 10240 ?x) 1.5
+                          (make-string 1200 ?s))
+                         :max-tokens)
+               200000))
+    ;; Whatever the expansion, the whole ceiling is granted.
+    (should (= (plist-get (szum-llm-request-budget spec "tiny" 1.0) :max-tokens)
+               200000))))
+
+(ert-deftest szum-llm-test-ceiling-pins ()
+  ;; The provider probes accepted 200000 on all three Claude rows, so the
+  ;; catalogued ceiling stands.  GLM 5.3 keeps its true 131072 maximum.
+  (dolist (id '("opus-5.5" "fable-5.2" "sonnet-5.5"))
+    (should (= (szum-llm-output-ceiling (szum-llm-model-spec id)) 200000)))
+  (should (= (szum-llm-output-ceiling (szum-llm-model-spec "glm-5.3"))
+             131072))
+  (dolist (case '(("qwen4-max" . 393216) ("grok-4.7" . 450000)
+                  ("astra-6.2" . 200000) ("kimi-k3" . 200000)))
+    (should (= (szum-llm-output-ceiling
+                (szum-llm-model-spec (car case)))
+               (cdr case))))
+  ;; A legacy row without :max-output-tokens: :max-tokens is the ceiling.
+  (should (= (szum-llm-output-ceiling (szum-llm-model-spec "deepseek-v4-pro"))
+             16384))
+  ;; A model added by hand keeps whatever ceiling it declares.
+  (let ((szum-llm-models
+         (cons (list "hand-made" :label "hand-made"
+                     :provider "routerai-anthropic" :model "x"
+                     :max-tokens 4096 :max-output-tokens 200000)
+               szum-llm-models)))
+    (should (= (szum-llm-output-ceiling (szum-llm-model-spec "hand-made"))
+               200000))))
+
+(ert-deftest szum-llm-test-deep-granted-budget-in-serialised-body ()
+  (let ((cases '(("opus-5.5" . 200000) ("glm-5.3" . 131072)
+                 ("qwen4-max" . 393216))))
+    (dolist (case cases)
+      (let* ((id (car case))
+             (spec (szum-llm-with-max-reasoning (szum-llm-model-spec id)))
+             (system "SYS")
+             (text (make-string 10000 ?x))
+             (spec (szum-llm-request-budget spec text 1.5 system))
+             (json (szum-llm-parse-json
+                    (json-encode (szum-llm-build-payload spec system text))))
+             (field (if (equal (plist-get spec :format) 'anthropic)
+                        'max_tokens
+                      'max_completion_tokens)))
+        (should (= (alist-get field json) (cdr case)))))))
+
+(ert-deftest szum-llm-test-request-budget-always-grants-maximum ()
+  ;; Invariant: granted = min(ceiling, context-room) on every route, whether
+  ;; or not a reasoning level is requested.
+  (let* ((system "SYS")
+         (text "text")
+         (opus (szum-llm-request-budget (szum-llm-model-spec "opus-5.5")
+                                        text 1.0 system))
+         (json (szum-llm-parse-json
+                (json-encode (szum-llm-build-payload opus system text)))))
+    (should (= (plist-get opus :max-tokens) 200000))
+    (should (= (alist-get 'max_tokens json) 200000)))
+  ;; A legacy row whose :max-tokens is its only ceiling still gets all 16384.
+  (let ((deepseek (szum-llm-request-budget
+                   (szum-llm-model-spec "deepseek-v4-pro") "text" 1.0 "SYS")))
+    (should (= (plist-get deepseek :max-tokens) 16384))))
+
+(ert-deftest szum-llm-test-request-budget-huge-ceiling ()
+  ;; Grok advertises a 450000-token ceiling, granted in full.
+  (let ((spec (append (szum-llm-model-spec "grok-4.7") '(:reasoning "max"))))
+    (should (= (plist-get (szum-llm-request-budget spec "tiny" 1.0)
+                          :max-tokens)
+               450000))))
+
+(ert-deftest szum-llm-test-request-budget-legacy-model ()
+  (let* ((spec (szum-llm-model-spec "deepseek-v4-pro"))
+         (adjusted (szum-llm-request-budget spec "TEXT" 1.0)))
+    (should (= (plist-get adjusted :max-tokens) 16384))
+    (should (equal (plist-get adjusted :max-tokens)
+                   (plist-get spec :max-tokens)))
+    (should-not (eq adjusted spec))))
+
+(ert-deftest szum-llm-test-preflight-refusal-sends-nothing ()
+  ;; The size guard runs before `szum-transform-run' is called, so a refusal
+  ;; must happen with no transport in sight.
+  (let ((called nil)
+        (spec (list :label "small-output" :max-tokens 32768
+                    :max-output-tokens 1000 :context-window 1000000)))
+    (let ((szum-llm-http-function
+           (lambda (&rest _) (setq called t))))
+      (should-error (szum-llm-request-budget spec (make-string 8000 ?x))
+                    :type 'user-error))
+    (should-not called)))
+
+(ert-deftest szum-llm-test-request-budget-refuses-output-ceiling ()
+  (let ((spec (list :label "small-output" :max-tokens 32768
+                    :max-output-tokens 1000 :context-window 1000000))
+        (message nil))
+    (setq message (condition-case err
+                      (progn (szum-llm-request-budget spec (make-string 8000 ?x))
+                             nil)
+                    (user-error (error-message-string err))))
+    (should message)
+    (should (string-match-p "output ceiling" message))
+    ;; The expected answer and the ceiling are both named.
+    (should (string-match-p "3000" message))
+    (should (string-match-p "1000" message))))
+
+(ert-deftest szum-llm-test-request-budget-counts-system-prompt ()
+  ;; The same selection fits without the system prompt and does not fit with
+  ;; it, because the whole request counts against the context window.
+  (let* ((spec (list :label "tight" :max-tokens 32768
+                     :max-output-tokens 200000 :context-window 9000))
+         (text (make-string 10000 ?x)))
+    (should (= (plist-get (szum-llm-request-budget spec text 1.0) :max-tokens)
+               5500))
+    (should-error (szum-llm-request-budget spec text 1.0 (make-string 6000 ?s))
+                  :type 'user-error)))
+
+(ert-deftest szum-llm-test-request-budget-context-error-message ()
+  (let ((spec (list :label "tight" :max-tokens 32768
+                    :max-output-tokens 200000 :context-window 9000))
+        (message nil))
+    (setq message (condition-case err
+                      (progn (szum-llm-request-budget
+                              spec (make-string 10000 ?x) 1.0
+                              (make-string 6000 ?s))
+                             nil)
+                    (user-error (error-message-string err))))
+    (should message)
+    (should (string-match-p "context window" message))
+    (should (string-match-p "tight" message))))
+
+(ert-deftest szum-llm-test-timeout-scales-with-granted-budget ()
+  (let ((text (make-string 2000 ?x)))
+    (should (< (szum-llm-timeout-for text (list :max-tokens 1000))
+               (szum-llm-timeout-for text (list :max-tokens 100000))))
+    ;; One formula, no expansion factor: input 1 token + 1000 granted.
+    (should (= (szum-llm-timeout-for "x" (list :max-tokens 1000)) 81))))
+
+(ert-deftest szum-llm-test-timeout-counts-system-prompt ()
+  (let ((spec (list :max-tokens 1000)))
+    (should (< (szum-llm-timeout-for "x" spec)
+               (szum-llm-timeout-for "x" spec (make-string 10000 ?s))))))
 
 (ert-deftest szum-llm-test-timeout-is-capped ()
   (should (= szum-llm-timeout-max
@@ -379,64 +589,23 @@ STOP nil means the response reports no stop reason."
 (ert-deftest szum-llm-test-timeout-reaches-transport ()
   (let* ((spec (szum-llm-model-spec "deepseek-v4-pro"))
          (text (make-string 2000 ?x))
+         (system "SYS")
          (seen nil)
          (szum-llm-http-function
           (lambda (_url _headers _body _ok _err)
             (setq seen szum-llm--timeout))))
-    (szum-llm-complete spec "s" text
+    (szum-llm-complete spec system text
                        (lambda (_result) nil)
                        (lambda (_message) nil))
-    (should (equal seen (szum-llm-timeout-for text spec)))))
+    (should (equal seen (szum-llm-timeout-for text spec system)))))
 
-(ert-deftest szum-llm-test-estimate-tokens ()
-  (should (= 0 (szum-llm-estimate-tokens "")))
-  (should (= 1 (szum-llm-estimate-tokens "abcd")))
-  (should (= 2 (szum-llm-estimate-tokens "abcde"))))
-
-(ert-deftest szum-llm-test-request-budget-raises ()
-  (let* ((spec (list :label "test-model" :max-tokens 32768
-                     :max-output-tokens 200000 :context-window 1000000))
-         (text (make-string 200000 ?x))
-         (adjusted (szum-llm-request-budget spec text 1.5)))
-    (should (= (plist-get adjusted :max-tokens) 75000))
-    (should (= (plist-get spec :max-tokens) 32768))))
-
-(ert-deftest szum-llm-test-request-budget-context-error ()
-  (let ((spec (list :label "small-window" :max-tokens 32768
-                    :max-output-tokens 200000 :context-window 100000))
-        (message nil))
-    (setq message (condition-case err
-                      (progn (szum-llm-request-budget
-                              spec (make-string 400000 ?x))
-                             nil)
-                    (user-error (error-message-string err))))
-    (should message)
-    (should (string-match-p "context window" message))))
-
-(ert-deftest szum-llm-test-request-budget-output-ceiling-error ()
-  (let ((spec (list :label "small-output" :max-tokens 32768
-                    :max-output-tokens 1000))
-        (message nil))
-    (setq message (condition-case err
-                      (progn (szum-llm-request-budget
-                              spec (make-string 8000 ?x))
-                             nil)
-                    (user-error (error-message-string err))))
-    (should message)
-    (should (string-match-p "output ceiling" message))))
-
-(ert-deftest szum-llm-test-request-budget-current-budget-over-window ()
-  ;; The expected output fits, but the existing request budget plus the
-  ;; input exceeds the window once the budget is raised to it.
-  (let ((spec (list :label "tight-window" :max-tokens 49900
-                    :max-output-tokens 200000 :context-window 50000)))
-    (should-error (szum-llm-request-budget spec (make-string 4000 ?x))
-                  :type 'user-error)))
-
-(ert-deftest szum-llm-test-request-budget-legacy-model ()
-  (let ((spec (szum-llm-model-spec "deepseek-v4-pro")))
-    (should (eq (szum-llm-request-budget spec (make-string 200000 ?x) 1.5)
-                spec))))
+(ert-deftest szum-llm-test-temp-directories-cleaned ()
+  (let* ((directory (make-temp-file "szum-llm-test-" t))
+         (szum-llm--temp-directories (list directory)))
+    (should (file-exists-p directory))
+    (szum-llm--cleanup-temp-directories)
+    (should-not (file-exists-p directory))
+    (should-not szum-llm--temp-directories)))
 
 (ert-deftest szum-llm-test-interpret-garbage-body ()
   (should (eq (car (szum-llm--interpret-response 'anthropic 200 "<html>")) 'error))

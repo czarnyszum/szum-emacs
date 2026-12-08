@@ -62,7 +62,7 @@
      :model "z-ai/glm-5.3"
      :max-tokens 32768
      :context-window 1048576
-     :max-output-tokens 200000
+     :max-output-tokens 131072
      :reasoning-levels ("low" "high" "max")
      :reasoning-highest "max")
     ("glm-5.4"
@@ -158,8 +158,9 @@
   "Model rows generated from the szum-dsh catalog.
 
 Each row is (ID . PLIST) for `szum-llm-models'; that variable documents
-the fields.  A row also carries :max-output-tokens, the uncapped
-completion ceiling, and the reasoning ladder as :reasoning-levels and
+the fields.  A row also carries :max-output-tokens, the completion
+ceiling the model can produce, and the reasoning ladder as
+:reasoning-levels and
 :reasoning-highest.  Rows the resource does not describe, such as the
 hand-written DeepSeek entries, stay in `szum-llm-models'.  Wire ids
 follow the provider: RouterAI takes the catalog id, Moonshot takes the

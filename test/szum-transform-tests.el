@@ -12,6 +12,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'szum-transform)
+(require 'szum-test-helpers)
 
 (defun szum-transform-tests--spec ()
   "Return a resolved spec for a legacy-format test model."
@@ -19,8 +20,7 @@
 
 (defun szum-transform-tests--body (reply &optional stop)
   "Return an Anthropic Messages response body carrying REPLY and STOP."
-  (json-encode `(("content" . ((("type" . "text") ("text" . ,reply))))
-                 ("stop_reason" . ,(or stop "end_turn")))))
+  (szum-test-response-body 'anthropic reply stop))
 
 (defun szum-transform-tests--transport (reply &optional stop)
   "Return a transport stub yielding REPLY with STOP, default end_turn."
@@ -37,46 +37,57 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
              (szum-llm-http-function ,transport))
      ,@body))
 
-(defun szum-transform-tests--task (command &optional apply)
-  "Return a minimal task for COMMAND, optionally with apply function APPLY."
+(defun szum-transform-tests--task (command &optional apply spec)
+  "Return a minimal task for COMMAND, optionally with APPLY and SPEC."
   (append (list :command command
-                :spec (szum-transform-tests--spec)
+                :spec (or spec (szum-transform-tests--spec))
                 :system "SYS"
                 :user "USER")
           (when apply (list :apply apply))))
 
-(defun szum-transform-tests--clean-result-buffer ()
-  "Kill the shared result buffer so a test starts without one."
-  (let ((buffer (get-buffer "*szum-transform result*")))
-    (when buffer (kill-buffer buffer))))
-
-(defun szum-transform-tests--undo-one-step ()
-  "Undo one undo boundary, as a single `undo' command would.
-`undo' itself cannot be driven reliably from batch tests."
-  (setq buffer-undo-list (primitive-undo 1 buffer-undo-list)))
-
-(defun szum-transform-tests--activate-region (beg end)
-  "Make BEG..END the active region."
-  (goto-char end)
-  (set-mark beg)
-  (activate-mark))
+(defun szum-transform-tests--request-user (&optional index)
+  "Return the user message of the request at INDEX (zero-based)."
+  (let* ((request (nth (or index 0) szum-test-requests))
+         (messages (alist-get 'messages request)))
+    (alist-get 'content (car (last messages)))))
 
 ;;; Target resolution
 
 (ert-deftest szum-transform-test-region-or-buffer-region ()
   (with-temp-buffer
     (insert "abcdef")
-    (szum-transform-tests--activate-region 2 4)
-    (should (equal (szum-transform-region-or-buffer) '(2 4)))
-    (should (equal (szum-transform-region "test-command") '(2 4)))))
+    (szum-test-activate-region 2 4)
+    (should (equal (szum-transform-region-or-buffer) '(2 4)))))
 
 (ert-deftest szum-transform-test-region-or-buffer-no-region ()
   (with-temp-buffer
     (insert "abcdef")
     (deactivate-mark)
     (should (equal (szum-transform-region-or-buffer)
-                   (list (point-min) (point-max))))
-    (should-error (szum-transform-region "test-command") :type 'user-error)))
+                   (list (point-min) (point-max))))))
+
+(ert-deftest szum-transform-test-span-markers-region-follow-text ()
+  (with-temp-buffer
+    (insert "one target two")
+    (szum-test-activate-region 5 11)
+    (let ((span (szum-transform-span-markers)))
+      (should (markerp (car span)))
+      (should (markerp (cdr span)))
+      (should (equal (buffer-substring-no-properties (car span) (cdr span))
+                     "target"))
+      ;; An edit before the span while a prompt is open moves both markers.
+      (goto-char (point-min))
+      (insert "PRE ")
+      (should (equal (buffer-substring-no-properties (car span) (cdr span))
+                     "target")))))
+
+(ert-deftest szum-transform-test-span-markers-whole-buffer ()
+  (with-temp-buffer
+    (insert "text")
+    (deactivate-mark)
+    (let ((span (szum-transform-span-markers)))
+      (should (= (marker-position (car span)) (point-min)))
+      (should (= (marker-position (cdr span)) (point-max))))))
 
 ;;; Success paths
 
@@ -93,7 +104,7 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
                             (szum-transform-tests--task "test-command"))))
       (should (equal (buffer-string) "HELLO\n"))
       (should-not szum-transform--pending)
-      (szum-transform-tests--undo-one-step)
+      (szum-test-undo-one-step)
       (should (equal (buffer-string) before)))))
 
 (ert-deftest szum-transform-test-task-source-shapes-reply ()
@@ -168,7 +179,7 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
 (ert-deftest szum-transform-test-apply-error-shows-result ()
   (with-temp-buffer
     (insert "source")
-    (szum-transform-tests--clean-result-buffer)
+    (szum-test-clean-result-buffer)
     (szum-transform-tests--with-transport
      (szum-transform-tests--transport "raw reply")
      (szum-transform-run
@@ -206,7 +217,7 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
   "Run a request answering with STOP; assert it is shown for REASON."
   (with-temp-buffer
     (insert "source")
-    (szum-transform-tests--clean-result-buffer)
+    (szum-test-clean-result-buffer)
     (szum-transform-tests--with-transport
      (szum-transform-tests--transport "REPLY" stop)
      (szum-transform-run (point-min) (point-max)
@@ -220,7 +231,7 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
         (should (string-match-p reason header-line-format))))))
 
 (ert-deftest szum-transform-test-unacceptable-replies-not-applied ()
-  (dolist (case '(("max_tokens" . "truncated at :max-tokens")
+  (dolist (case '(("max_tokens" . "truncated at 16384 tokens")
                   ("refusal" . "model refused")
                   ("tool_use" . "stop reason tool_use")))
     (szum-transform-tests--assert-not-applied (car case) (cdr case))))
@@ -314,6 +325,153 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
       (should (equal (buffer-string) "source"))
       (should-not szum-transform--pending))))
 
+;;; Truncation is refused, never applied
+
+(ert-deftest szum-transform-test-truncated-reply-refused ()
+  ;; A reply truncated at the budget the route accepts cannot be completed,
+  ;; so it is shown in the result buffer and never touches the buffer.
+  (with-temp-buffer
+    (insert "source")
+    (szum-test-reset)
+    (szum-test-clean-result-buffer)
+    (let ((spec (list :label "truncating" :format 'anthropic :model "m"
+                      :base-url "https://example.invalid" :path "/v1/messages"
+                      :max-tokens 100000
+                      :max-output-tokens 100000)))
+      (szum-transform-tests--with-transport
+       (szum-test-transport 'anthropic '(("PARTIAL" "max_tokens")))
+       (szum-test-with-messages
+        (szum-transform-run (point-min) (point-max)
+                            (szum-transform-tests--task "test-command" nil spec)))
+       ;; Exactly one request: there is no retry left to fire.
+       (should (= 1 szum-test-transport-count))
+       (should (equal (buffer-string) "source"))
+       (should-not szum-transform--pending)
+       (should (string-match-p "not applied" szum-test-last-message))
+       (should (cl-some (lambda (message)
+                          (string-match-p "reply truncated at 100000 tokens"
+                                          message))
+                        szum-test-messages))
+       (let ((result (get-buffer "*szum-transform result*")))
+         (should result)
+         (with-current-buffer result
+           (should (equal (buffer-string) "PARTIAL"))
+           (should (equal header-line-format
+                          "not applied: truncated at 100000 tokens"))))))))
+
+;;; Blank and trailing whitespace
+
+(ert-deftest szum-transform-test-blank-normalised-reply-not-applied ()
+  (with-temp-buffer
+    (insert "Hello
+")
+    (szum-test-clean-result-buffer)
+    (szum-transform-tests--with-transport
+     (szum-transform-tests--transport "```\n\n```")
+     (szum-transform-run (point-min) (point-max)
+                         (szum-transform-tests--task "test-command")))
+    (should (equal (buffer-string) "Hello
+"))
+    (should-not szum-transform--pending)
+    (let ((result (get-buffer "*szum-transform result*")))
+      (should result)
+      (with-current-buffer result
+        ;; A sentence, not a raw `(error ...)' form.
+        (should (equal header-line-format
+                       "not applied: could not apply: the answer is blank"))))))
+
+(ert-deftest szum-transform-test-apply-preserves-trailing-whitespace ()
+  ;; A span ending in a space keeps it, so the next word is not glued on.
+  (with-temp-buffer
+    (insert "Hello world. Next")
+    (szum-transform-tests--with-transport
+     (szum-transform-tests--transport "Howdy.")
+     (szum-transform-run 1 14 (szum-transform-tests--task "test-command")))
+    (should (equal (buffer-string) "Howdy. Next")))
+  ;; A tab.
+  (with-temp-buffer
+    (insert "aaa	bbb")
+    (szum-transform-tests--with-transport
+     (szum-transform-tests--transport "XXX")
+     (szum-transform-run 1 5 (szum-transform-tests--task "test-command")))
+    (should (equal (buffer-string) "XXX	bbb")))
+  ;; A newline plus the indentation of the following line.
+  (with-temp-buffer
+    (insert "aaa
+  bbb")
+    (szum-transform-tests--with-transport
+     (szum-transform-tests--transport "XXX")
+     (szum-transform-run 1 7 (szum-transform-tests--task "test-command")))
+    (should (equal (buffer-string) "XXX
+  bbb"))))
+
+;;; Bookkeeping
+
+(ert-deftest szum-transform-test-cancel-then-second-request ()
+  (with-temp-buffer
+    (insert "source")
+    (let (saved-a saved-b)
+      (szum-transform-tests--with-transport
+       (lambda (_url _headers _body on-success _on-error)
+         (setq saved-a on-success))
+       (szum-transform-run (point-min) (point-max)
+                           (szum-transform-tests--task "test-command")))
+      (szum-transform-cancel)
+      (szum-transform-tests--with-transport
+       (lambda (_url _headers _body on-success _on-error)
+         (setq saved-b on-success))
+       (szum-transform-run (point-min) (point-max)
+                           (szum-transform-tests--task "test-command")))
+      ;; The late reply of the cancelled request must not land in request B.
+      (funcall saved-a 200 (szum-transform-tests--body "LATE"))
+      (should (equal (buffer-string) "source"))
+      (should szum-transform--pending)
+      (funcall saved-b 200 (szum-transform-tests--body "B"))
+      (should (equal (buffer-string) "B"))
+      (should-not szum-transform--pending))))
+
+(ert-deftest szum-transform-test-bookkeeping-survives-mode-change ()
+  (with-temp-buffer
+    (insert "source")
+    (let (saved)
+      (szum-transform-tests--with-transport
+       (lambda (_url _headers _body on-success _on-error)
+         (setq saved on-success))
+       (szum-transform-run (point-min) (point-max)
+                           (szum-transform-tests--task "test-command")))
+      (should szum-transform--pending)
+      ;; A mode change kills buffer-local variables.
+      (kill-all-local-variables)
+      (should szum-transform--pending)
+      (szum-transform-cancel)
+      (should-not szum-transform--pending)
+      (funcall saved 200 (szum-transform-tests--body "LATE"))
+      (should (equal (buffer-string) "source"))
+      ;; A second request gets a fresh global id and works normally.
+      (szum-transform-tests--with-transport
+       (szum-transform-tests--transport "FRESH")
+       (szum-transform-run (point-min) (point-max)
+                           (szum-transform-tests--task "test-command")))
+      (should (equal (buffer-string) "FRESH"))
+      (should-not szum-transform--pending))))
+
+(ert-deftest szum-transform-test-run-uses-captured-markers ()
+  (with-temp-buffer
+    (insert "target")
+    (let ((span (szum-transform-span-markers)))
+      ;; A prompt edits the buffer after the span was resolved.
+      (goto-char (point-min))
+      (insert "PRE ")
+      (szum-test-reset)
+      (szum-transform-tests--with-transport
+       (szum-test-transport 'anthropic '("DONE"))
+       (szum-transform-run
+        (car span) (cdr span)
+        (plist-put (szum-transform-tests--task "test-command")
+                   :user (buffer-substring-no-properties (car span) (cdr span)))))
+      (should (equal (szum-transform-tests--request-user) "PRE target"))
+      (should (equal (buffer-string) "DONE")))))
+
 ;;; Replace spans
 
 (ert-deftest szum-transform-test-replace-spans-applies-reverse-order ()
@@ -330,8 +488,19 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
              (list first (copy-marker 4) "ONE")
              (list second (copy-marker 8) "TWO")))
       (should (equal (buffer-string) "ONE TWO THREE"))
-      (szum-transform-tests--undo-one-step)
+      (szum-test-undo-one-step)
       (should (equal (buffer-string) "one two three")))))
+
+(ert-deftest szum-transform-test-replace-spans-keeps-point ()
+  (with-temp-buffer
+    (insert "one two three")
+    (goto-char 2)
+    (szum-transform-replace-spans
+     (current-buffer)
+     (list (list (copy-marker 5) (copy-marker 8) "TWO")
+           (list (copy-marker 9) (copy-marker 14) "THREE")))
+    (should (equal (buffer-string) "one TWO THREE"))
+    (should (= (point) 2))))
 
 (ert-deftest szum-transform-test-replace-spans-dead-marker-signals ()
   (with-temp-buffer
@@ -367,7 +536,7 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
                                      (point-min) (point-max) reply))
       (should (= 0 refined-calls))
       (should (equal (buffer-string) reply))
-      (szum-transform-tests--undo-one-step)
+      (szum-test-undo-one-step)
       (should (equal (buffer-string) source)))))
 
 (ert-deftest szum-transform-test-refined-diff-limit-boundary ()
@@ -417,12 +586,10 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
       (should (equal (buffer-string) "HELLO WORLD"))
       (should (= 1 (length calls)))
       (should (bufferp (caar calls)))
-      (if szum-transform--replace-bounded-p
-          (should (equal (cdar calls)
-                         (list szum-transform--replace-max-secs
-                               szum-transform--replace-max-costs)))
-        (should-not (cdar calls)))
-      (szum-transform-tests--undo-one-step)
+      ;; Literal values: asserting against the same constants the code reads
+      ;; would pass even if they were wrong.
+      (should (equal (cdar calls) '(0.5 10000)))
+      (szum-test-undo-one-step)
       (should (equal (buffer-string) before)))))
 
 ;;; Normalisation
@@ -439,6 +606,17 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
         (reply "```rust\nfn f() {}\n```\n"))
     (should (equal (szum-transform-normalise reply source) reply))))
 
+(ert-deftest szum-transform-test-normalise-trailing-whitespace-suffix ()
+  (should (equal (szum-transform-normalise "Hi" "a ") "Hi "))
+  (should (equal (szum-transform-normalise "Hi" "a	") "Hi	"))
+  (should (equal (szum-transform-normalise "Hi" "a
+  ") "Hi
+  "))
+  (should (equal (szum-transform-normalise "Hi" "a
+
+") "Hi
+")))
+
 (ert-deftest szum-transform-test-normalise-trailing-newline-shape ()
   (should (equal (szum-transform-normalise "done" "source\n") "done\n"))
   (should (equal (szum-transform-normalise "done\n" "source") "done")))
@@ -446,7 +624,7 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
 ;;; Result buffer
 
 (ert-deftest szum-transform-test-show-result ()
-  (szum-transform-tests--clean-result-buffer)
+  (szum-test-clean-result-buffer)
   (let (last-message)
     (cl-letf (((symbol-function 'message)
                (lambda (format-string &rest args)
