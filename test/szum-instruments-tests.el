@@ -613,23 +613,29 @@ the wrong workspace is visible instead of being silently accepted."
         (set-buffer-modified-p nil)))))
 
 (ert-deftest szum-instruments-test-clear-commands ()
-  ;; The bulk clear commands remove their kinds, keep the others, and re-render
-  ;; the shown draft down to the empty "0 pins" state.
+  ;; A deletion shows the draft, creating it when none was on screen; a no-op
+  ;; deletion only messages and creates no draft.  Each clear command removes
+  ;; its kinds and keeps the others, and a removed goal shows the draft too.
   (szum-instruments-tests--with-workspace
       '(("main.el" . "GOAL one\nGOAL two\nCONTEXT part\nPERSIST part\n"))
     (let ((buffer (szum-instruments-tests--open)))
       (unwind-protect
           (with-current-buffer buffer
-            (let ((board (szum-pinboard-current)))
+            (let ((board (szum-pinboard-current))
+                  (kill-draft
+                   (lambda ()
+                     (let ((draft (szum-instruments-tests--draft)))
+                       (when draft (kill-buffer draft))))))
               (szum-instruments-tests--add-pin 'goal 1)
               (szum-instruments-tests--add-pin 'goal 2)
               (szum-instruments-tests--add-pin 'context 3)
               (szum-instruments-tests--add-pin 'persistent 4)
-              (szum-draft-show board)
               (cl-letf (((symbol-function 'y-or-n-p)
                          (lambda (_prompt) t)))
-                ;; Goals go, context and persistent stay.
+                ;; clear-goals with no draft on screen creates the draft.
+                (should-not (szum-instruments-tests--draft))
                 (szum-clear-goals)
+                (should (szum-instruments-tests--draft))
                 (should (equal
                          (sort (mapcar (lambda (pin)
                                          (symbol-name (plist-get pin :kind)))
@@ -639,11 +645,23 @@ the wrong workspace is visible instead of being silently accepted."
                 (with-current-buffer (szum-instruments-tests--draft)
                   (should (string-match-p "2 pins" (buffer-string)))
                   (should-not (string-match-p "GOAL" (buffer-string))))
-                ;; Put goals back: clearing context must keep them.
+                ;; Removing a goal also creates and shows the draft.
+                (szum-instruments-tests--add-pin 'goal 1)
+                (funcall kill-draft)
+                (should-not (szum-instruments-tests--draft))
+                (szum-remove-goal
+                 (plist-get (car (szum-pinboard-goals board)) :id))
+                (should (szum-instruments-tests--draft))
+                (with-current-buffer (szum-instruments-tests--draft)
+                  (should (string-match-p "2 pins" (buffer-string)))
+                  (should-not (string-match-p "GOAL" (buffer-string))))
+                ;; Put goals back: clearing context shows a fresh draft.
                 (szum-instruments-tests--add-pin 'goal 1)
                 (szum-instruments-tests--add-pin 'goal 2)
-                ;; Context and persistent go, the goals stay.
+                (funcall kill-draft)
+                (should-not (szum-instruments-tests--draft))
                 (szum-clear-context)
+                (should (szum-instruments-tests--draft))
                 (should (equal (mapcar (lambda (pin) (plist-get pin :kind))
                                        (szum-pinboard-pins board))
                                '(goal goal)))
@@ -651,18 +669,24 @@ the wrong workspace is visible instead of being silently accepted."
                   (should (string-match-p "2 pins" (buffer-string)))
                   (should (string-match-p "GOAL one" (buffer-string)))
                   (should-not (string-match-p "CONTEXT part" (buffer-string))))
-                ;; Everything goes: the draft is empty.
+                ;; Everything goes: the fresh draft is empty.
+                (funcall kill-draft)
+                (should-not (szum-instruments-tests--draft))
                 (szum-clear-pinboard)
                 (should-not (szum-pinboard-pins board))
+                (should (szum-instruments-tests--draft))
                 (with-current-buffer (szum-instruments-tests--draft)
                   (should (string-match-p "0 pins" (buffer-string)))
                   (should-not (string-match-p "@@ szum fragment"
                                               (buffer-string))))
-                ;; Nothing left: a graceful message instead of a prompt.
+                ;; Nothing left: a message only, and no draft is created.
+                (funcall kill-draft)
+                (should-not (szum-instruments-tests--draft))
                 (szum-test-with-messages
                  (szum-clear-pinboard)
                  (should (string-match-p "no pins to remove"
-                                         (or szum-test-last-message "")))))))
+                                         (or szum-test-last-message ""))))
+                (should-not (szum-instruments-tests--draft)))))
         (set-buffer-modified-p nil)))))
 
 ;;; Command surface

@@ -719,19 +719,11 @@ while one runs."
       (when (memq (plist-get pin :kind) kinds)
         (push pin pins)))))
 
-(defun szum-instruments--refresh-draft-if-shown (board)
-  "Refresh the draft for BOARD when a draft buffer already exists.
-
-Unlike the pin commands, a clear command does not create the draft: it only
-keeps a draft that is already shown in sync with the pinboard."
-  (when (get-buffer szum-draft-buffer-name)
-    (szum-instruments--refresh-draft board)))
-
 (defun szum-instruments--clear-pins (command description pins board)
   "Remove PINS from BOARD after confirmation.
 COMMAND names the command in messages and DESCRIPTION names one removed pin,
-for example \"goal pin\".  Report how many were removed and refresh a shown
-draft; do nothing when PINS is empty."
+for example \"goal pin\".  Report how many were removed and show the
+refreshed draft; when PINS is empty only message, without creating a draft."
   (let ((count (length pins)))
     (cond
      ((zerop count)
@@ -742,7 +734,7 @@ draft; do nothing when PINS is empty."
      (t
       (dolist (pin pins)
         (szum-pinboard-remove board (plist-get pin :id)))
-      (szum-instruments--refresh-draft-if-shown board)
+      (szum-instruments--refresh-draft board)
       (message "%s: removed %d %s%s" command count description
                (if (= count 1) "" "s"))))))
 
