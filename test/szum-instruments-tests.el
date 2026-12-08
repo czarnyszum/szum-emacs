@@ -409,8 +409,9 @@ the wrong workspace is visible instead of being silently accepted."
 ;;; Sending
 
 (ert-deftest szum-instruments-test-send-in-flight-guard ()
-  ;; With a request that never answers, the draft stays in flight, a second
-  ;; send is refused, and cancelling permits a new send.
+  ;; A request command only prepares: it shows the draft, stores the
+  ;; request/model and sends nothing.  `szum-send' sends it; while it is in
+  ;; flight a second send is refused, and cancelling permits a new send.
   (szum-instruments-tests--with-workspace
       '(("main.el" . "DEFINE goal body\n"))
     (let ((buffer (szum-instruments-tests--open)))
@@ -418,31 +419,45 @@ the wrong workspace is visible instead of being silently accepted."
           (with-current-buffer buffer
             (let ((goal (szum-instruments-tests--add-pin 'goal 1)))
               (szum-instruments-tests--with-transport
-               (lambda (_url _headers _body _on-success _on-error) nil)
-               (szum-instruments-send 'refine (plist-get goal :id) "opus-5.5")
+               (szum-instruments-tests--capturing-transport)
+               ;; The command prepares a preview and sends nothing.
+               (szum-refine (plist-get goal :id) "opus-5.5")
+               (should (= 0 szum-test-transport-count))
                (let ((draft (szum-instruments-tests--draft)))
                  (should draft)
+                 (with-current-buffer draft
+                   (should (string-match-p "@@ szum fragment 1 goal"
+                                           (buffer-string))))
+                 (should (equal (buffer-local-value 'szum-draft--request draft)
+                                (cons 'refine (plist-get goal :id))))
+                 (should (equal (buffer-local-value 'szum-draft--model draft)
+                                "opus-5.5"))
+                 (should-not (buffer-local-value 'szum-transform--pending
+                                                 draft))
+                 ;; szum-send sends the prepared request.
+                 (szum-send)
+                 (should (= 1 szum-test-transport-count))
                  (should (equal (buffer-local-value 'szum-transform--pending
                                                     draft)
                                 "szum-refine"))
-                 (should-error
-                  (szum-instruments-send 'refine (plist-get goal :id)
-                                         "opus-5.5")
-                  :type 'user-error)
+                 ;; A second send is refused while one is in flight.
+                 (should-error (szum-send) :type 'user-error)
+                 (should (= 1 szum-test-transport-count))
                  (with-current-buffer draft
                    (szum-transform-cancel))
                  (should-not (buffer-local-value 'szum-transform--pending
                                                  draft))
                  ;; The cancelled request no longer blocks a new one.
-                 (szum-instruments-send 'refine (plist-get goal :id)
-                                        "opus-5.5")
+                 (szum-send)
+                 (should (= 2 szum-test-transport-count))
                  (should (equal (buffer-local-value 'szum-transform--pending
                                                     draft)
                                 "szum-refine"))))))
         (set-buffer-modified-p nil)))))
 
 (ert-deftest szum-instruments-test-fill-without-holes-makes-no-request ()
-  ;; The hole check runs before the transport and before the draft is shown.
+  ;; The hole check runs at prepare time, before the transport and before the
+  ;; draft is shown.
   (szum-instruments-tests--with-workspace
       '(("main.el" . "DEFINE goal body\n"))
     (let ((buffer (szum-instruments-tests--open)))
@@ -452,8 +467,7 @@ the wrong workspace is visible instead of being silently accepted."
               (szum-instruments-tests--with-transport
                (szum-test-transport 'anthropic '("unused"))
                (should-error
-                (szum-instruments-send 'fill (plist-get goal :id)
-                                       "deepseek-v4-pro")
+                (szum-fill (plist-get goal :id) "deepseek-v4-pro")
                 :type 'user-error)
                (should (= 0 szum-test-transport-count))
                (should-not (szum-instruments-tests--draft)))))

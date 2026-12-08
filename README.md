@@ -438,32 +438,40 @@ context pins are read-only; only goal pins may be changed by the model.
 - `M-x szum-pin-context` — pin it as persistent read-only context.
 - `M-x szum-remove-goal` — remove a goal pin.
 - `M-x szum-unpin` — remove a context or persistent pin.
-- `M-x szum-refine` — decompose a goal into subgoals, adding intermediate
-  types and functions; the bodies it leaves unimplemented become holes.
-- `M-x szum-fill` — replace the holes of a goal with working code.
-- `M-x szum-consult` — answer the question a goal asks, without editing.
-- `M-x szum-send` — re-send the request stored in the draft.
+- `M-x szum-refine` — prepare a refinement of a goal into subgoals, adding
+  intermediate types and functions; the bodies it leaves unimplemented become
+  holes.
+- `M-x szum-fill` — prepare a request that fills the holes of a goal with
+  working code.
+- `M-x szum-consult` — prepare a consultation about a goal, without editing.
+- `M-x szum-send` — send the prepared draft, or send it again after a failure
+  or a cancellation.
 
 The pinning commands take the active region, else the `defun` at point, else
 the whole buffer when `szum-instruments-whole-buffer-when-empty` is non-nil.
 `refine`, `fill` and `consult` resolve their target first — the pin at point in
 the draft, or a pin chosen with completion elsewhere — and only then prompt for
-a model, so a wrong target costs no model prompt. `refine` and `consult` run at
-the model's highest reasoning level; `fill` requests none. A goal written by
+a model, so a wrong target costs no model prompt. They then validate the
+pinboard and render it into the draft, and stop: the draft is the preview.
+Review it and run `M-x szum-send` to send it; `szum-send` re-validates the
+stored target against the current pinboard and rebuilds the draft, so pins
+changed since the command ran are honoured. `refine` and `consult` ask for the
+model's highest reasoning level; `fill` requests none. A goal written by
 `refine` marks an unimplemented body with `szum-hole` followed by a quoted
 description on the same line, and the per-major-mode tokens in
 `szum-hole-tokens` (Haskell's `undefined`, Rust's `todo!()`, and so on) are
-holes too; `fill` refuses a goal without one before any request is made.
+holes too; `fill` refuses a goal without one before the draft is rendered.
 
 The draft buffer is read-only, and its fragment headers are buttons that jump
 to the pinned text. `g` rebuilds the draft from the pinboard and `q` buries it.
-A reply is validated against the render record before anything is written: the
-model answers with hunks that edit goal fragments, and a hunk in a read-only
-pin, an unknown pin or a malformed line makes the whole reply unusable. A
-`refine` or `fill` reply is applied to the source buffers, never to the files
-on disk; a `consult` answer is shown in `*szum consult*`. A second send is
-refused while one is in flight; cancel the first with
-`szum-transform-cancel` to send again.
+`szum-send` keeps the request, target and model stored after it finishes, so a
+failed or cancelled send can be retried without the prompts. A reply is
+validated against the render record before anything is written: the model
+answers with hunks that edit goal fragments, and a hunk in a read-only pin, an
+unknown pin or a malformed line makes the whole reply unusable. A `refine` or
+`fill` reply is applied to the source buffers, never to the files on disk; a
+`consult` answer is shown in `*szum consult*`. A second send is refused while
+one is in flight; cancel the first with `szum-transform-cancel` to send again.
 
 ## What the model is asked to do
 
