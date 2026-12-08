@@ -127,26 +127,89 @@
     (should-error (szum-llm-require-secret "SZUM_LLM_NO_SUCH_SECRET")
                   :type 'user-error)))
 
-(ert-deftest szum-llm-test-truncation-openai ()
-  (should (szum-llm-truncated-p
-           'openai
-           (szum-llm-parse-json
-            "{\"choices\":[{\"message\":{\"content\":\"x\"},\"finish_reason\":\"length\"}]}")))
-  (should-not (szum-llm-truncated-p
-               'openai
-               (szum-llm-parse-json
-                "{\"choices\":[{\"message\":{\"content\":\"x\"},\"finish_reason\":\"stop\"}]}"))))
+(defun szum-llm-tests--reply (format stop)
+  "Return a parsed reply for FORMAT carrying stop reason STOP.
+STOP nil means the response reports no stop reason."
+  (szum-llm-parse-json
+   (if (eq format 'anthropic)
+       (format "{\"content\":[{\"type\":\"text\",\"text\":\"x\"}]%s}"
+               (if stop (format ",\"stop_reason\":%S" stop) ""))
+     (format "{\"choices\":[{\"message\":{\"content\":\"x\"}%s}]}"
+             (if stop (format ",\"finish_reason\":%S" stop) "")))))
 
-(ert-deftest szum-llm-test-truncation-anthropic ()
-  (should (szum-llm-truncated-p
-           'anthropic
-           (szum-llm-parse-json "{\"stop_reason\":\"max_tokens\",\"content\":[]}")))
-  (should-not (szum-llm-truncated-p
-               'anthropic
-               (szum-llm-parse-json "{\"stop_reason\":\"end_turn\",\"content\":[]}"))))
+(ert-deftest szum-llm-test-response-outcome-anthropic ()
+  (dolist (pair '(("end_turn" . :complete)
+                  ("stop_sequence" . :complete)
+                  ("max_tokens" . :truncated)
+                  ("refusal" . :refused)
+                  ("pause_turn" . :stopped)
+                  ("tool_use" . :stopped)
+                  ("brand_new_reason" . :stopped)))
+    (should (eq (szum-llm-response-outcome
+                 'anthropic (szum-llm-tests--reply 'anthropic (car pair)))
+                (cdr pair))))
+  (should (eq (szum-llm-response-outcome
+               'anthropic (szum-llm-tests--reply 'anthropic nil))
+              :unknown)))
+
+(ert-deftest szum-llm-test-response-outcome-openai ()
+  (dolist (pair '(("stop" . :complete)
+                  ("length" . :truncated)
+                  ("content_filter" . :refused)
+                  ("tool_calls" . :stopped)
+                  ("function_call" . :stopped)
+                  ("end" . :stopped)
+                  ("brand_new_reason" . :stopped)))
+    (should (eq (szum-llm-response-outcome
+                 'openai (szum-llm-tests--reply 'openai (car pair)))
+                (cdr pair))))
+  (should (eq (szum-llm-response-outcome
+               'openai (szum-llm-tests--reply 'openai nil))
+              :unknown)))
+
+(ert-deftest szum-llm-test-acceptable-p ()
+  (dolist (outcome '(:complete :unknown))
+    (should (szum-llm-acceptable-p (list :outcome outcome))))
+  (dolist (outcome '(:truncated :refused :stopped))
+    (should-not (szum-llm-acceptable-p (list :outcome outcome)))))
+
+(ert-deftest szum-llm-test-interpret-carries-outcome ()
+  (let* ((body (json-encode
+                `(("content" . ((("type" . "text") ("text" . "hi"))))
+                  ("stop_reason" . "end_turn"))))
+         (result (cdr (szum-llm--interpret-response 'anthropic 200 body))))
+    (should (eq (plist-get result :outcome) :complete))
+    (should-not (plist-get result :truncated)))
+  (let* ((body (json-encode
+                `(("content" . ((("type" . "text") ("text" . "hi"))))
+                  ("stop_reason" . "max_tokens"))))
+         (result (cdr (szum-llm--interpret-response 'anthropic 200 body))))
+    (should (eq (plist-get result :outcome) :truncated))
+    (should (plist-get result :truncated))))
 
 (ert-deftest szum-llm-test-catalog-size ()
   (should (= 16 (length szum-llm-catalog))))
+
+(ert-deftest szum-llm-test-catalog-schema ()
+  (dolist (row szum-llm-catalog)
+    (let* ((id (car row))
+           (plist (cdr row))
+           (output (plist-get plist :max-output-tokens))
+           (window (plist-get plist :context-window))
+           (levels (plist-get plist :reasoning-levels))
+           (highest (plist-get plist :reasoning-highest)))
+      (should (equal id (plist-get plist :label)))
+      (should (integerp output))
+      (should (> output 0))
+      (should (integerp window))
+      (should (> window 0))
+      (should (listp levels))
+      (should levels)
+      (dolist (level levels)
+        (should (stringp level))
+        (should-not (string-empty-p level)))
+      (should (member highest levels))
+      (should (= (plist-get plist :max-tokens) (min 32768 output))))))
 
 (ert-deftest szum-llm-test-every-model-resolves ()
   (dolist (id (szum-llm-model-ids))
@@ -157,6 +220,16 @@
       (should (stringp (plist-get spec :secret-ref)))
       (should (stringp (plist-get spec :model)))
       (should (integerp (plist-get spec :max-tokens))))))
+
+(ert-deftest szum-llm-test-model-spec-is-independent ()
+  ;; Adjusting a resolved spec must not mutate the provider default it was
+  ;; resolved from: the last cdr of the plist used to be shared with
+  ;; `szum-llm-providers', so a destructive plist-put leaked into every later
+  ;; spec.
+  (let ((spec (szum-llm-model-spec "deepseek-v4-pro")))
+    (plist-put spec :reasoning "max")
+    (should-not (plist-get (szum-llm-model-spec "deepseek-v4-pro") :reasoning))
+    (should-not (plist-get (szum-llm-model-spec "opus-5.5") :reasoning))))
 
 (ert-deftest szum-llm-test-routerai-anthropic-endpoint ()
   (should (equal (szum-llm-endpoint (szum-llm-model-spec "opus-5.5"))
@@ -179,6 +252,79 @@
                   'anthropic
                   (szum-llm-parse-json "{\"stop_reason\":\"end_turn\"}"))
                  "end_turn")))
+
+(ert-deftest szum-llm-test-payload-reasoning-anthropic ()
+  (dolist (level '("max" "minimal" "xhigh"))
+    (let* ((spec (plist-put (szum-llm-model-spec "opus-5.5")
+                            :reasoning level))
+           (json (szum-llm-parse-json
+                  (json-encode (szum-llm-build-payload spec "SYS" "TEXT")))))
+      (should (equal (alist-get 'thinking json)
+                     (list (cons 'type "adaptive")
+                           (cons 'display "summarized"))))
+      (should (equal (alist-get 'output_config json)
+                     (list (cons 'effort level))))
+      (should-not (alist-get 'reasoning_effort json))
+      (should-not (alist-get 'budget_tokens json)))))
+
+(ert-deftest szum-llm-test-payload-reasoning-openai ()
+  (dolist (id '("astra-6.2" "kimi-k3"))
+    (let* ((spec (plist-put (szum-llm-model-spec id) :reasoning "max"))
+           (json (szum-llm-parse-json
+                  (json-encode (szum-llm-build-payload spec "SYS" "TEXT")))))
+      (should (equal (alist-get 'reasoning_effort json) "max"))
+      (should-not (alist-get 'thinking json))
+      (should-not (alist-get 'output_config json)))))
+
+(ert-deftest szum-llm-test-payload-without-reasoning ()
+  (dolist (id '("opus-5.5" "deepseek-v4-pro"))
+    (let* ((spec (szum-llm-model-spec id))
+           (json (szum-llm-parse-json
+                  (json-encode (szum-llm-build-payload spec "SYS" "TEXT")))))
+      (should-not (alist-get 'reasoning_effort json))
+      (should-not (alist-get 'thinking json))
+      (should-not (alist-get 'output_config json)))))
+
+(ert-deftest szum-llm-test-reasoning-highest-per-model ()
+  (should (equal (szum-llm-reasoning-levels (szum-llm-model-spec "opus-5.5"))
+                 '("minimal" "low" "medium" "high" "xhigh" "max")))
+  (should (equal (szum-llm-reasoning-highest
+                  (szum-llm-model-spec "gemini-4-carbon"))
+                 "high"))
+  (should (equal (plist-get
+                  (szum-llm-with-max-reasoning
+                   (szum-llm-model-spec "gemini-4-carbon"))
+                  :reasoning)
+                 "high")))
+
+(ert-deftest szum-llm-test-with-max-reasoning ()
+  (let* ((original (szum-llm-model-spec "opus-5.5"))
+         (raised (szum-llm-with-max-reasoning original)))
+    (should (equal (plist-get raised :reasoning) "max"))
+    (should-not (plist-get original :reasoning)))
+  (let ((message (condition-case err
+                     (progn (szum-llm-with-max-reasoning
+                             (szum-llm-model-spec "deepseek-v4-pro"))
+                            nil)
+                   (user-error (error-message-string err)))))
+    (should message)
+    (should (string-match-p "opus-5.5" message))))
+
+(ert-deftest szum-llm-test-reasoning-level-must-be-advertised ()
+  (let ((spec (plist-put (szum-llm-model-spec "gemini-4-carbon")
+                         :reasoning "max")))
+    (should-error (szum-llm-build-payload spec "SYS" "TEXT")
+                  :type 'user-error)))
+
+(ert-deftest szum-llm-test-legacy-model-spec ()
+  (let* ((spec (szum-llm-model-spec "deepseek-v4-pro"))
+         (json (szum-llm-parse-json
+                (json-encode (szum-llm-build-payload spec "SYS" "TEXT")))))
+    (should-not (szum-llm-reasoning-levels spec))
+    (should-not (szum-llm-reasoning-highest spec))
+    (should-not (plist-get spec :context-window))
+    (should-not (plist-get spec :max-output-tokens))
+    (should-not (alist-get 'reasoning_effort json))))
 
 (ert-deftest szum-llm-test-anthropic-default-max-tokens ()
   (let* ((spec (list :format 'anthropic :model "m"
@@ -241,6 +387,56 @@
                        (lambda (_result) nil)
                        (lambda (_message) nil))
     (should (equal seen (szum-llm-timeout-for text spec)))))
+
+(ert-deftest szum-llm-test-estimate-tokens ()
+  (should (= 0 (szum-llm-estimate-tokens "")))
+  (should (= 1 (szum-llm-estimate-tokens "abcd")))
+  (should (= 2 (szum-llm-estimate-tokens "abcde"))))
+
+(ert-deftest szum-llm-test-request-budget-raises ()
+  (let* ((spec (list :label "test-model" :max-tokens 32768
+                     :max-output-tokens 200000 :context-window 1000000))
+         (text (make-string 200000 ?x))
+         (adjusted (szum-llm-request-budget spec text 1.5)))
+    (should (= (plist-get adjusted :max-tokens) 75000))
+    (should (= (plist-get spec :max-tokens) 32768))))
+
+(ert-deftest szum-llm-test-request-budget-context-error ()
+  (let ((spec (list :label "small-window" :max-tokens 32768
+                    :max-output-tokens 200000 :context-window 100000))
+        (message nil))
+    (setq message (condition-case err
+                      (progn (szum-llm-request-budget
+                              spec (make-string 400000 ?x))
+                             nil)
+                    (user-error (error-message-string err))))
+    (should message)
+    (should (string-match-p "context window" message))))
+
+(ert-deftest szum-llm-test-request-budget-output-ceiling-error ()
+  (let ((spec (list :label "small-output" :max-tokens 32768
+                    :max-output-tokens 1000))
+        (message nil))
+    (setq message (condition-case err
+                      (progn (szum-llm-request-budget
+                              spec (make-string 8000 ?x))
+                             nil)
+                    (user-error (error-message-string err))))
+    (should message)
+    (should (string-match-p "output ceiling" message))))
+
+(ert-deftest szum-llm-test-request-budget-current-budget-over-window ()
+  ;; The expected output fits, but the existing request budget plus the
+  ;; input exceeds the window once the budget is raised to it.
+  (let ((spec (list :label "tight-window" :max-tokens 49900
+                    :max-output-tokens 200000 :context-window 50000)))
+    (should-error (szum-llm-request-budget spec (make-string 4000 ?x))
+                  :type 'user-error)))
+
+(ert-deftest szum-llm-test-request-budget-legacy-model ()
+  (let ((spec (szum-llm-model-spec "deepseek-v4-pro")))
+    (should (eq (szum-llm-request-budget spec (make-string 200000 ?x) 1.5)
+                spec))))
 
 (ert-deftest szum-llm-test-interpret-garbage-body ()
   (should (eq (car (szum-llm--interpret-response 'anthropic 200 "<html>")) 'error))

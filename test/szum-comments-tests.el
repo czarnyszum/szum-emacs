@@ -2,8 +2,9 @@
 
 ;;; Commentary:
 
-;; Covers language detection, prompt construction and the request/replace
-;; machinery with a stubbed transport, so no network access is needed.
+;; Covers language detection, the comment scan and protection, and the
+;; record/reply protocol end to end through the shared request runner, with a
+;; stubbed transport, so no network access is needed.
 
 ;;; Code:
 
@@ -28,8 +29,8 @@ TRANSPORT is the value used for `szum-llm-http-function'."
   (declare (indent 1))
   `(cl-letf (((symbol-function 'szum-llm-select-model)
               (lambda (&optional _prompt) "deepseek-v4-pro"))
-             ((symbol-function 'szum-comments--read-instructions)
-              (lambda () nil))
+             ((symbol-function 'szum-prompt-read-instructions)
+              (lambda (&optional _prompt) nil))
              ((symbol-function 'szum-llm-require-secret)
               (lambda (_name) "test-key"))
              (szum-llm-http-function ,transport))
@@ -111,15 +112,35 @@ TRANSPORT is the value used for `szum-llm-http-function'."
     (should-not (string-match-p "rustdoc" prompt))))
 
 (ert-deftest szum-comments-test-user-message-with-instructions ()
-  (let ((message (szum-comments-user-message "src" "be terse" 'rust)))
-    (should (string-match-p "Additional instructions" message))
-    (should (string-match-p "be terse" message))
-    (should (string-match-p "Language: Rust" message))))
+  (with-temp-buffer
+    (insert "// src\n")
+    ;; A mode without comment-start takes the whole-span path, whose user
+    ;; message carries the language context line.
+    (setq major-mode 'rust-mode)
+    (let (message)
+      (szum-comments-tests--with-stubs
+       (lambda (_url _headers body on-success _on-error)
+         (setq message (szum-comments-tests--request-user-message body))
+         (funcall on-success 200 (szum-comments-tests--anthropic-body "// src\n")))
+       (cl-letf (((symbol-function 'szum-prompt-read-instructions)
+                  (lambda (&optional _prompt) "be terse")))
+         (szum-comments)))
+      (should (string-match-p "Additional instructions" message))
+      (should (string-match-p "be terse" message))
+      (should (string-match-p "Language: Rust" message)))))
 
 (ert-deftest szum-comments-test-user-message-without-instructions ()
-  (let ((message (szum-comments-user-message "src" nil 'rust)))
-    (should-not (string-match-p "Additional instructions" message))
-    (should (string-match-p "src" message))))
+  (with-temp-buffer
+    (insert "// src\n")
+    (setq major-mode 'rust-mode)
+    (let (message)
+      (szum-comments-tests--with-stubs
+       (lambda (_url _headers body on-success _on-error)
+         (setq message (szum-comments-tests--request-user-message body))
+         (funcall on-success 200 (szum-comments-tests--anthropic-body "// src\n")))
+       (szum-comments))
+      (should-not (string-match-p "Additional instructions" message))
+      (should (string-match-p "// src" message)))))
 
 ;;; Commands
 
@@ -133,7 +154,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
      (szum-comments)
      (should (equal (buffer-string)
                     "fn main() {\n    // Prints a greeting.\n    println!(\"hi\");\n}\n"))
-     (should-not szum-comments--pending))))
+     (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-region-only ()
   (with-temp-buffer
@@ -162,7 +183,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
                 (szum-comments-tests--anthropic-body "// new\nfn f() {}\n")))
      (szum-comments)
      (should (equal (buffer-string) "// old\nfn f() {}\nX"))
-     (should-not szum-comments--pending))))
+     (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-error-keeps-buffer ()
   (with-temp-buffer
@@ -173,18 +194,23 @@ TRANSPORT is the value used for `szum-llm-http-function'."
        (funcall on-error "boom"))
      (szum-comments)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
-     (should-not szum-comments--pending))))
+     (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-concurrent-request-refused ()
   (with-temp-buffer
     (insert "// old\nfn f() {}\n")
     (setq major-mode 'rust-mode)
-    (setq szum-comments--pending t)
-    (should-error (szum-comments) :type 'user-error)))
+    (setq szum-transform--pending "szum-comments")
+    (szum-comments-tests--with-stubs
+     (lambda (&rest _) (error "no request expected"))
+     (should-error (szum-comments) :type 'user-error))))
 
 (ert-deftest szum-comments-test-blank-buffer-refused ()
   (with-temp-buffer
-    (should-error (szum-comments) :type 'user-error)))
+    (szum-comments-tests--with-stubs
+     (lambda (&rest _) (error "no request expected"))
+     (should-error (szum-comments) :type 'user-error))
+    (should-not szum-transform--pending)))
 
 (defun szum-comments-tests--body-with-stop (text stop)
   "Return an Anthropic body carrying TEXT and STOP."
@@ -202,7 +228,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
                  "// new\nfn f() {}" "max_tokens")))
      (szum-comments)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
-     (should-not szum-comments--pending))))
+     (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-refusal-not-applied ()
   (with-temp-buffer
@@ -224,10 +250,10 @@ TRANSPORT is the value used for `szum-llm-http-function'."
           (process-environment (cons "DEEPSEEK_API_KEY=" process-environment)))
       (cl-letf (((symbol-function 'szum-llm-select-model)
                  (lambda (&optional _prompt) "deepseek-v4-pro"))
-                ((symbol-function 'szum-comments--read-instructions)
-                 (lambda () nil)))
+                ((symbol-function 'szum-prompt-read-instructions)
+                 (lambda (&optional _prompt) nil)))
         (should-error (szum-comments) :type 'user-error))
-      (should-not szum-comments--pending))))
+      (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-cancel-then-result-ignored ()
   (with-temp-buffer
@@ -238,32 +264,13 @@ TRANSPORT is the value used for `szum-llm-http-function'."
        (lambda (_url _headers _body on-success _on-error)
          (setq saved-success on-success))
        (szum-comments)
-       (should szum-comments--pending)
+       (should (equal szum-transform--pending "szum-comments"))
        (szum-comments-cancel)
-       (should-not szum-comments--pending)
+       (should-not szum-transform--pending)
        (funcall saved-success 200
                 (szum-comments-tests--body-with-stop
                  "// new\nfn f() {}\n" "end_turn"))
        (should (equal (buffer-string) "// old\nfn f() {}\n"))))))
-
-(ert-deftest szum-comments-test-instructions-history ()
-  (let ((captured nil))
-    (cl-letf (((symbol-function 'read-string)
-               (lambda (_prompt &optional _initial history &rest _)
-                 (setq captured history)
-                 "  be terse  ")))
-      (should (equal (szum-comments--read-instructions) "be terse"))
-      (should (eq captured 'szum-comments-instructions-history)))))
-
-(ert-deftest szum-comments-test-fenced-source-keeps-fences ()
-  (let ((source "```rust\nfn f() {}\n```\n")
-        (reply "```rust\nfn f() {}\n```\n"))
-    (should (equal (szum-comments--unfence reply source) reply))))
-
-(ert-deftest szum-comments-test-plain-source-loses-fences ()
-  (should (equal (szum-comments--unfence "```rust\nfn f() {}\n```"
-                                         "fn f() {}\n")
-                 "fn f() {}")))
 
 (ert-deftest szum-comments-test-garbage-body-clears-pending ()
   (with-temp-buffer
@@ -273,7 +280,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
      (lambda (_url _headers _body on-success _on-error)
        (funcall on-success 200 "<html>nope</html>"))
      (szum-comments)
-     (should-not szum-comments--pending)
+     (should-not szum-transform--pending)
      (should (equal (buffer-string) "// old\nfn f() {}\n")))))
 
 (ert-deftest szum-comments-test-edit-during-prompt-is-sent ()
@@ -286,8 +293,8 @@ TRANSPORT is the value used for `szum-llm-http-function'."
                (setq sent (decode-coding-string body 'utf-8)))))
         (cl-letf (((symbol-function 'szum-llm-select-model)
                    (lambda (&optional _prompt) "deepseek-v4-pro"))
-                  ((symbol-function 'szum-comments--read-instructions)
-                   (lambda ()
+                  ((symbol-function 'szum-prompt-read-instructions)
+                   (lambda (&optional _prompt)
                      (goto-char (point-min))
                      (forward-line 1)
                      (insert "// added\n")
@@ -372,7 +379,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
        (cl-letf (((symbol-function 'message) (lambda (&rest _) nil)))
          (szum-comments)
          (should-not requested)
-         (should-not szum-comments--pending)
+         (should-not szum-transform--pending)
          (should (equal (buffer-string)
                         (concat "# SPDX-License-Identifier: MIT\n"
                                 "# Copyright 2020 Someone\n"))))))))
@@ -390,6 +397,33 @@ TRANSPORT is the value used for `szum-llm-http-function'."
       (should (string-match-p "\n==\n" sent))
       (should (string-match-p "\n@2\n// second\n--\n" sent))
       (should (string-match-p "fn a() {}" sent)))))
+
+(ert-deftest szum-comments-test-records-request-carries-instructions-once ()
+  (with-temp-buffer
+    (insert "// first\nfn a() {}\n")
+    (szum-comments-tests--rust-comments)
+    (let (sent)
+      (szum-comments-tests--with-stubs
+       (lambda (_url _headers body on-success _on-error)
+         (setq sent (szum-comments-tests--request-user-message body))
+         (funcall on-success
+                  200
+                  (szum-comments-tests--anthropic-body
+                   "@1\n// First, rewritten.\n--\n")))
+       (cl-letf (((symbol-function 'szum-prompt-read-instructions)
+                  (lambda (&optional _prompt) "use short sentences")))
+         (szum-comments)))
+      ;; The shared plan puts the one instructions preamble before the records,
+      ;; exactly once.
+      (should (string-match-p
+               "\\`Additional instructions from the user:\nuse short sentences\n\n@1\n"
+               sent))
+      (let ((count 0)
+            (start 0))
+        (while (string-match "Additional instructions" sent start)
+          (setq count (1+ count)
+                start (match-end 0)))
+        (should (= 1 count))))))
 
 (ert-deftest szum-comments-test-comment-reply-splices-both ()
   (with-temp-buffer
@@ -417,7 +451,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
                             "fn hi() {\n"
                             "    println!(\"hi\");\n"
                             "}\n")))
-     (should-not szum-comments--pending))))
+     (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-comment-reply-missing-id-untouched ()
   (with-temp-buffer
@@ -437,7 +471,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
      (szum-comments-tests--stub-transport "@1\nI cannot help with that.\n--\n")
      (szum-comments)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
-     (let ((result (get-buffer "*szum-comments result*")))
+     (let ((result (get-buffer "*szum-transform result*")))
        (should result)
        (should (with-current-buffer result
                  (string-match-p "I cannot help" (buffer-string))))))))
@@ -459,6 +493,15 @@ TRANSPORT is the value used for `szum-llm-http-function'."
        (should-not (string-match-p "@1" sent))
        (should (equal (buffer-string) "fn main() {}\n// entry point\n"))))))
 
+(ert-deftest szum-comments-test-whole-span-fallback-preserves-edge-whitespace ()
+  (with-temp-buffer
+    (insert "\n\n    fn main() {}\n")
+    (szum-comments-tests--with-stubs
+     (szum-comments-tests--stub-transport "fn main() {}\n// entry point\n")
+     (szum-comments)
+     (should (equal (buffer-string)
+                    "\n\n    fn main() {}\n// entry point\n")))))
+
 (ert-deftest szum-comments-test-no-comments-no-request ()
   (with-temp-buffer
     (insert "fn f() {}\n")
@@ -472,7 +515,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
                     (setq last-message (apply #'format format-string args)))))
          (szum-comments)
          (should-not requested)
-         (should-not szum-comments--pending)
+         (should-not szum-transform--pending)
          (should (string-match-p "no comments found" last-message)))))))
 
 (ert-deftest szum-comments-test-region-uses-comment-path ()
@@ -513,7 +556,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
                  "@1\n// new\n--\n" "max_tokens")))
      (szum-comments)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
-     (should-not szum-comments--pending))))
+     (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-haskell-haddock-open ()
   (with-temp-buffer
@@ -561,7 +604,7 @@ TRANSPORT is the value used for `szum-llm-http-function'."
       "@1\n// A.\n--\n@1\n// B.\n--\n")
      (szum-comments)
      (should (equal (buffer-string) "// first\nfn a() {}\n"))
-     (should-not szum-comments--pending))))
+     (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-reply-without-blocks-leaves-buffer ()
   (with-temp-buffer

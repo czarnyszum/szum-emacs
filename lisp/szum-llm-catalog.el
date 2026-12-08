@@ -16,102 +16,154 @@
      :provider "routerai-anthropic"
      :model "anthropic/claude-opus-5.5"
      :max-tokens 32768
-     :context-window 1000000)
+     :context-window 1000000
+     :max-output-tokens 200000
+     :reasoning-levels ("minimal" "low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("fable-5.2"
      :label "fable-5.2"
      :provider "routerai-anthropic"
      :model "anthropic/claude-fable-5.2"
      :max-tokens 32768
-     :context-window 1000000)
+     :context-window 1000000
+     :max-output-tokens 200000
+     :reasoning-levels ("minimal" "low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("astra-6.2"
      :label "astra-6.2"
      :provider "routerai-openai"
      :model "openai/gpt-6.2-astra"
      :max-tokens 32768
-     :context-window 1050000)
+     :context-window 1050000
+     :max-output-tokens 200000
+     :reasoning-levels ("low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("astra-pro-6.2"
      :label "astra-pro-6.2"
      :provider "routerai-openai"
      :model "openai/gpt-6.2-astra-pro"
      :max-tokens 32768
-     :context-window 1050000)
+     :context-window 1050000
+     :max-output-tokens 200000
+     :reasoning-levels ("minimal" "low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("qwen4-max"
      :label "qwen4-max"
      :provider "routerai-openai"
      :model "qwen/qwen4-max"
      :max-tokens 32768
-     :context-window 1000000)
+     :context-window 1000000
+     :max-output-tokens 393216
+     :reasoning-levels ("low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("glm-5.3"
      :label "glm-5.3"
      :provider "routerai-openai"
      :model "z-ai/glm-5.3"
      :max-tokens 32768
-     :context-window 1048576)
+     :context-window 1048576
+     :max-output-tokens 200000
+     :reasoning-levels ("low" "high" "max")
+     :reasoning-highest "max")
     ("glm-5.4"
      :label "glm-5.4"
      :provider "routerai-openai"
      :model "z-ai/glm-5.4"
      :max-tokens 32768
-     :context-window 1048576)
+     :context-window 1048576
+     :max-output-tokens 131072
+     :reasoning-levels ("low" "high" "max")
+     :reasoning-highest "max")
     ("kimi-k3"
      :label "kimi-k3"
      :provider "moonshotai"
      :model "kimi-k3"
      :max-tokens 32768
-     :context-window 1048576)
+     :context-window 1048576
+     :max-output-tokens 200000
+     :reasoning-levels ("low" "high" "max")
+     :reasoning-highest "max")
     ("kimi-k3.1-pro"
      :label "kimi-k3.1-pro"
      :provider "moonshotai"
      :model "kimi-k3.1-pro"
      :max-tokens 32768
-     :context-window 1048576)
+     :context-window 1048576
+     :max-output-tokens 200000
+     :reasoning-levels ("low" "high" "max")
+     :reasoning-highest "max")
     ("sonnet-5.5"
      :label "sonnet-5.5"
      :provider "routerai-anthropic"
      :model "anthropic/claude-sonnet-5.5"
      :max-tokens 32768
-     :context-window 1000000)
+     :context-window 1000000
+     :max-output-tokens 200000
+     :reasoning-levels ("minimal" "low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("sol-6.2"
      :label "sol-6.2"
      :provider "routerai-openai"
      :model "openai/gpt-6.2-sol"
      :max-tokens 32768
-     :context-window 1050000)
+     :context-window 1050000
+     :max-output-tokens 200000
+     :reasoning-levels ("low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("sol-pro-6.2"
      :label "sol-pro-6.2"
      :provider "routerai-openai"
      :model "openai/gpt-6.2-sol-pro"
      :max-tokens 32768
-     :context-window 1050000)
+     :context-window 1050000
+     :max-output-tokens 200000
+     :reasoning-levels ("minimal" "low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("gemini-4-carbon"
      :label "gemini-4-carbon"
      :provider "routerai-openai"
      :model "google/gemini-4-carbon"
      :max-tokens 32768
-     :context-window 1048576)
+     :context-window 1048576
+     :max-output-tokens 32768
+     :reasoning-levels ("low" "medium" "high")
+     :reasoning-highest "high")
     ("gemini-4-neon"
      :label "gemini-4-neon"
      :provider "routerai-openai"
      :model "google/gemini-4-neon"
      :max-tokens 32768
-     :context-window 1048576)
+     :context-window 1048576
+     :max-output-tokens 65536
+     :reasoning-levels ("low" "medium" "high")
+     :reasoning-highest "high")
     ("gemini-3.8-flash"
      :label "gemini-3.8-flash"
      :provider "routerai-openai"
      :model "google/gemini-3.8-flash"
      :max-tokens 32768
-     :context-window 1048576)
+     :context-window 1048576
+     :max-output-tokens 65536
+     :reasoning-levels ("low" "medium" "high")
+     :reasoning-highest "high")
     ("grok-4.7"
      :label "grok-4.7"
      :provider "routerai-openai"
      :model "x-ai/grok-4.7"
      :max-tokens 32768
-     :context-window 500000))
+     :context-window 500000
+     :max-output-tokens 450000
+     :reasoning-levels ("minimal" "low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max"))
   "Model rows generated from the szum-dsh catalog.
 
 Each row is (ID . PLIST) for `szum-llm-models'; that variable documents
-the fields.  Wire ids follow the provider: RouterAI takes the catalog
-id, Moonshot takes the bare Kimi id.")
+the fields.  A row also carries :max-output-tokens, the uncapped
+completion ceiling, and the reasoning ladder as :reasoning-levels and
+:reasoning-highest.  Rows the resource does not describe, such as the
+hand-written DeepSeek entries, stay in `szum-llm-models'.  Wire ids
+follow the provider: RouterAI takes the catalog id, Moonshot takes the
+bare Kimi id.")
 
 (provide 'szum-llm-catalog)
 ;;; szum-llm-catalog.el ends here

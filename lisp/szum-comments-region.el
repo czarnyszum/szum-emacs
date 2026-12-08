@@ -8,8 +8,8 @@
 
 ;;; Commentary:
 
-;; The region-scoped twin of `szum-comments': same constitution, same
-;; language conventions, same request path; only the span differs.
+;; The region-scoped twin of `szum-comments': same constitutions, same
+;; language conventions, same request runner; only the span differs.
 
 ;;; Code:
 
@@ -26,7 +26,7 @@ additional instructions."
    (if (use-region-p)
        (list (region-beginning) (region-end))
      (user-error "szum-comments-region: no active region")))
-  (szum-comments--transform beg end "szum-comments-region"))
+  (szum-comments--run beg end "szum-comments-region"))
 
 (provide 'szum-comments-region)
 ;;; szum-comments-region.el ends here

@@ -14,6 +14,7 @@
 ;;; Code:
 
 (require 'json)
+(require 'seq)
 (require 'subr-x)
 
 (defconst szum-generate--default-catalog
@@ -71,6 +72,9 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
          (provider (szum-generate--provider provider-name
                                             (alist-get 'protocol model)))
          (slug (szum-generate--slug row id))
+         (reasoning (alist-get 'reasoning model))
+         (levels (alist-get 'levels reasoning))
+         (highest (alist-get 'highest reasoning))
          (max-tokens (min szum-generate--max-tokens-cap
                           (alist-get 'maxOutputTokens model))))
     (format (concat "    (%s\n"
@@ -78,13 +82,19 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
                     "     :provider %s\n"
                     "     :model %s\n"
                     "     :max-tokens %d\n"
-                    "     :context-window %d)")
+                    "     :context-window %d\n"
+                    "     :max-output-tokens %d\n"
+                    "     :reasoning-levels (%s)\n"
+                    "     :reasoning-highest %s)")
             (prin1-to-string slug)
             (prin1-to-string slug)
             (prin1-to-string provider)
             (prin1-to-string (szum-generate--wire-id provider-name id))
             max-tokens
-            (alist-get 'contextWindow model))))
+            (alist-get 'contextWindow model)
+            (alist-get 'maxOutputTokens model)
+            (mapconcat #'prin1-to-string levels " ")
+            (prin1-to-string highest))))
 
 (defun szum-generate--render (catalog)
   "Render the whole `szum-llm-catalog' file for CATALOG."
@@ -111,11 +121,41 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
      "  \"Model rows generated from the szum-dsh catalog.\n"
      "\n"
      "Each row is (ID . PLIST) for `szum-llm-models'; that variable documents\n"
-     "the fields.  Wire ids follow the provider: RouterAI takes the catalog\n"
-     "id, Moonshot takes the bare Kimi id.\")\n"
+     "the fields.  A row also carries :max-output-tokens, the uncapped\n"
+     "completion ceiling, and the reasoning ladder as :reasoning-levels and\n"
+     ":reasoning-highest.  Rows the resource does not describe, such as the\n"
+     "hand-written DeepSeek entries, stay in `szum-llm-models'.  Wire ids\n"
+     "follow the provider: RouterAI takes the catalog id, Moonshot takes the\n"
+     "bare Kimi id.\")\n"
      "\n"
      "(provide 'szum-llm-catalog)\n"
      ";;; szum-llm-catalog.el ends here\n")))
+
+(defun szum-generate--validate-reasoning (row model)
+  "Signal an error unless ROW in MODEL carries a complete reasoning block.
+
+The source schema marks `reasoning' required, so a row without it is a corrupt
+input rather than an old format: fail loudly instead of emitting a partial
+row."
+  (let* ((reasoning (alist-get 'reasoning model))
+         (levels (alist-get 'levels reasoning))
+         (highest (alist-get 'highest reasoning)))
+    (unless (and reasoning (listp reasoning))
+      (error "generate-catalog: row %S has no reasoning block" row))
+    (unless (and (listp levels) levels
+                 (seq-every-p (lambda (level)
+                                (and (stringp level)
+                                     (not (string-empty-p level))))
+                              levels))
+      (error "generate-catalog: row %S has no valid reasoning levels" row))
+    (unless (= (length levels)
+               (length (delete-dups (copy-sequence levels))))
+      (error "generate-catalog: row %S repeats a reasoning level" row))
+    (unless (and (stringp highest) (not (string-empty-p highest)))
+      (error "generate-catalog: row %S has no reasoning highest level" row))
+    (unless (member highest levels)
+      (error "generate-catalog: row %S has reasoning highest %S outside its levels"
+             row highest))))
 
 (defun szum-generate--validate (catalog)
   "Signal an error unless CATALOG is complete and self-consistent."
@@ -136,8 +176,11 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
           (unless (and (integerp max-tokens) (> max-tokens 0))
             (error "generate-catalog: row %S has no positive maxOutputTokens"
                    row))
-          (unless (integerp (alist-get 'contextWindow model))
-            (error "generate-catalog: row %S has no contextWindow" row))
+          (let ((context-window (alist-get 'contextWindow model)))
+            (unless (and (integerp context-window) (> context-window 0))
+              (error "generate-catalog: row %S has no positive contextWindow"
+                     row)))
+          (szum-generate--validate-reasoning row model)
           (let ((slug (szum-generate--slug row (alist-get 'id model))))
             (when (string-empty-p slug)
               (error "generate-catalog: row %S yields an empty id" row))

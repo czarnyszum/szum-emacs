@@ -11,8 +11,11 @@ These rules apply to all repository changes. Exceptions require explicit user ap
 ## Implementation
 
 - Keep provider differences, transport, wire formats, and response parsing in `szum-llm`. Plugins must call the core, not implement HTTP or JSON handling.
+- Keep wire-format vocabulary in `szum-llm.el`: request field names (`reasoning_effort`, `thinking`, `output_config`, `max_tokens`), stop-reason values and response block shapes must not appear in another `lisp/` file. Test stubs may simulate wire bodies.
+- Assemble prompts only with `szum-prompt` and run commands only with `szum-transform`. A new command supplies a task plist to `szum-transform-run`; it must not re-implement target resolution, pending bookkeeping, the stale guard, the result buffer or buffer edits.
+- Select reasoning with `szum-llm-with-max-reasoning` and `szum-llm-reasoning-highest`, and size the request with `szum-llm-request-budget`. Never hardcode a reasoning level or assume `max`; a row's top level is its `:reasoning-highest`. A model without levels is rejected, not silently downgraded.
 - Obtain secrets through `szum-llm-require-secret`. Never print, log, echo, quote, URL-encode, or pass a secret as a process argument.
-- Use the existing atomic apply path for buffer edits. Change only the intended span. Never call `delete-region` outside `atomic-change-group`.
+- Edit buffers only through `szum-transform-replace-span` or `szum-transform-replace-spans`. Change only the intended span. Never call `delete-region` outside `atomic-change-group`.
 - Enable lexical binding in new Lisp files. Prefix package-defined global symbols with the package name; use `--` for private names.
 
 ## Documentation
@@ -26,6 +29,7 @@ These rules apply to all repository changes. Exceptions require explicit user ap
 
 - Reproduce reported defects before editing. If a claim is false, give the evidence. If it remains unverified, label it suspected. For a confirmed defect, fix the cause and add the regression test that would have caught it.
 - Add or update an ERT test for every behavior change. Tests must run offline. Stub `szum-llm-http-function` for HTTP calls.
+- Add a new suite as `test/szum-<module>-tests.el`; `test/run-tests.el` discovers it. Do not edit the runner to register tests.
 - When catalog inputs change, run `make catalog` and include the resulting `lisp/szum-llm-catalog.el` in the change. It is a tracked build input, not documentation. Never edit it by hand.
 - Run `make test` and `make compile` before reporting completion. Tests must pass and compilation must produce no warnings. If either check fails or cannot run, report the blocker rather than claiming completion.
 - Do not commit, push, tag, or create a branch unless asked. Preserve existing user changes. Leave no temporary artifacts, including `*.bak`, `*.orig`, debug scripts, captured responses, or temporary fixtures.

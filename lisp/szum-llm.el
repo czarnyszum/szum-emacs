@@ -16,6 +16,11 @@
 ;; Adding a provider means adding an entry to `szum-llm-models' and, if it
 ;; speaks a new wire format, a `pcase' arm in `szum-llm-build-payload',
 ;; `szum-llm-build-headers' and `szum-llm-extract-text'.
+;;
+;; Reasoning levels come from the model catalog; `szum-llm--reasoning-payload'
+;; is the only place that spells them for the two wire formats.  The fragments
+;; follow the DSH/pi-ai request bodies; how the providers interpret them was
+;; not verified over the network.
 
 ;;; Code:
 
@@ -79,16 +84,24 @@ Models name a provider; `szum-llm-model-spec' merges the two."
 Each entry is (ID . PLIST).  ID is the short name shown to users; PLIST
 fields are:
 
-  :label          human-readable name shown in the prompt
-  :provider       id of a `szum-llm-providers' entry, which supplies
-                  :format, :base-url, :path and :secret-ref
-  :model          model id sent to the provider
-  :max-tokens     response token budget
-  :temperature    sampling temperature (omit for providers that refuse it)
-  :context-window informational, from the shared catalog
+  :label             human-readable name shown in the prompt
+  :provider          id of a `szum-llm-providers' entry, which supplies
+                     :format, :base-url, :path and :secret-ref
+  :model             model id sent to the provider
+  :max-tokens        response token budget, capped at 32768
+  :temperature       sampling temperature (omit for providers that refuse it)
+  :context-window    context window in tokens; `szum-llm-request-budget'
+                     refuses a request that cannot fit it
+  :max-output-tokens provider's advertised completion ceiling, in tokens
+  :reasoning-levels  accepted reasoning levels as strings, lowest to highest
+  :reasoning-highest highest level the model takes, from :reasoning-levels
+  :reasoning         level requested for one call; set only by
+                     `szum-llm-with-max-reasoning'
 
-`szum-llm-catalog' is generated from the szum-dsh model catalog by
-`make catalog'; add local models here or in your init instead."
+The fields after :temperature are optional; a missing one means the model
+advertises no such capability.  `szum-llm-catalog' is generated from the
+szum-dsh model catalog by `make catalog'; add local models here or in your
+init instead."
   :type '(alist :key-type string
                 :value-type (plist :key-type symbol :value-type sexp))
   :group 'szum-llm)
@@ -118,7 +131,8 @@ repeated command keeps the model the user picked last time.")
 
 The model entry is merged with the `szum-llm-providers' entry it names, so
 the result carries :format, :base-url, :path and :secret-ref alongside
-:label, :model, :max-tokens and :temperature."
+:label, :model, :max-tokens and :temperature, plus the optional
+:context-window, :max-output-tokens and reasoning fields."
   (let* ((entry (or (cdr (assoc id szum-llm-models))
                     (user-error "szum-llm: unknown model %s (available: %s)"
                                 id (string-join (szum-llm-model-ids) ", "))))
@@ -127,7 +141,7 @@ the result carries :format, :base-url, :path and :secret-ref alongside
                        (user-error
                         "szum-llm: model %s names unknown provider %s"
                         id provider-id))))
-    (append entry provider)))
+    (append entry (copy-sequence provider))))
 
 (defun szum-llm-select-model (&optional prompt)
   "Prompt for a model and return its id.
@@ -180,27 +194,91 @@ This is the one entry point plugins use for model selection, so that growing
 (defun szum-llm-build-payload (spec system text)
   "Return the request body for SPEC with SYSTEM prompt and user TEXT.
 
-The result is a JSON-ready alist; `szum-llm-complete' serializes it."
-  (let ((format (plist-get spec :format))
-        (model (plist-get spec :model))
-        (max-tokens (plist-get spec :max-tokens))
-        (temperature (plist-get spec :temperature)))
-    (pcase format
-      ('openai
-       (append
-        `(("model" . ,model)
-          ("messages" . ((("role" . "system") ("content" . ,system))
-                         (("role" . "user") ("content" . ,text)))))
-        (when max-tokens `(("max_tokens" . ,max-tokens)))
-        (when temperature `(("temperature" . ,temperature)))))
-      ('anthropic
-       (append
-        `(("model" . ,model)
-          ("system" . ,system)
-          ("messages" . ((("role" . "user") ("content" . ,text))))
-          ("max_tokens" . ,(or max-tokens 4096)))
-        (when temperature `(("temperature" . ,temperature)))))
-      (_ (error "szum-llm: unknown API format %S" format)))))
+The result is a JSON-ready alist; `szum-llm-complete' serializes it.
+`szum-llm--reasoning-payload' appends the format-specific reasoning entries."
+  (let* ((format (plist-get spec :format))
+         (model (plist-get spec :model))
+         (max-tokens (plist-get spec :max-tokens))
+         (temperature (plist-get spec :temperature))
+         (base
+          (pcase format
+            ('openai
+             (append
+              `(("model" . ,model)
+                ("messages" . ((("role" . "system") ("content" . ,system))
+                               (("role" . "user") ("content" . ,text)))))
+              (when max-tokens `(("max_tokens" . ,max-tokens)))
+              (when temperature `(("temperature" . ,temperature)))))
+            ('anthropic
+             (append
+              `(("model" . ,model)
+                ("system" . ,system)
+                ("messages" . ((("role" . "user") ("content" . ,text))))
+                ("max_tokens" . ,(or max-tokens 4096)))
+              (when temperature `(("temperature" . ,temperature)))))
+            (_ (error "szum-llm: unknown API format %S" format)))))
+    (append base (szum-llm--reasoning-payload format spec))))
+
+(defun szum-llm-reasoning-levels (spec)
+  "Return SPEC's advertised reasoning levels, lowest first, or nil.
+
+A legacy spec without the field means the model advertises no levels."
+  (plist-get spec :reasoning-levels))
+
+(defun szum-llm-reasoning-highest (spec)
+  "Return the highest reasoning level SPEC advertises, or nil.
+
+Uses :reasoning-highest when present, otherwise the last advertised level."
+  (or (plist-get spec :reasoning-highest)
+      (car (last (szum-llm-reasoning-levels spec)))))
+
+(defun szum-llm--reasoning-capable-models ()
+  "Return the ids of up to three models that advertise reasoning levels."
+  (let (ids)
+    (dolist (id (szum-llm-model-ids) (nreverse ids))
+      (when (and (< (length ids) 3)
+                 (szum-llm-reasoning-levels (szum-llm-model-spec id)))
+        (push id ids)))))
+
+(defun szum-llm-with-max-reasoning (spec)
+  "Return a copy of SPEC that requests the model's highest reasoning level.
+
+Signals `user-error' when the model advertises no reasoning levels; the
+message names the model and up to three models that do.  SPEC is not mutated."
+  (let ((level (szum-llm-reasoning-highest spec)))
+    (unless level
+      (user-error
+       "szum-llm: model %s advertises no reasoning levels; choose a model that does%s"
+       (or (plist-get spec :label) (plist-get spec :model) "model")
+       (let ((capable (szum-llm--reasoning-capable-models)))
+         (if capable (format " (e.g. %s)" (string-join capable ", ")) ""))))
+    (plist-put (copy-sequence spec) :reasoning level)))
+
+(defun szum-llm--reasoning-payload (format spec)
+  "Return the payload entries that request SPEC's :reasoning for FORMAT.
+
+Return nil when SPEC carries no :reasoning; signal `user-error' when the
+level is not advertised.  The single place in the package set that spells the
+reasoning parameters: both formats send the level verbatim, Anthropic Messages
+inside adaptive `thinking' plus `output_config.effort', OpenAI Chat
+Completions as `reasoning_effort'."
+  (let ((level (plist-get spec :reasoning)))
+    (when level
+      (let ((levels (szum-llm-reasoning-levels spec)))
+        (unless (member level levels)
+          (user-error
+           "szum-llm: model %s does not advertise reasoning level %s (levels: %s)"
+           (or (plist-get spec :label) (plist-get spec :model) "model")
+           level
+           (or (and levels (string-join levels ", ")) "none"))))
+      (pcase format
+        ('openai
+         (list (cons "reasoning_effort" level)))
+        ('anthropic
+         (list (cons "thinking" (list (cons "type" "adaptive")
+                                      (cons "display" "summarized")))
+               (cons "output_config" (list (cons "effort" level)))))
+        (_ (error "szum-llm: unknown API format %S" format))))))
 
 (defun szum-llm-parse-json (string)
   "Parse JSON STRING into alists with symbol keys."
@@ -242,17 +320,6 @@ The result is a JSON-ready alist; `szum-llm-complete' serializes it."
             (or message
                 (truncate-string-to-width (string-trim (or body ""))
                                           300 nil nil "...")))))
-
-(defun szum-llm-truncated-p (format response)
-  "Return non-nil when RESPONSE was cut off by the token budget.
-
-FORMAT is the wire format the response came in."
-  (pcase format
-    ('openai (equal (alist-get 'finish_reason
-                               (car (alist-get 'choices response)))
-                    "length"))
-    ('anthropic (equal (alist-get 'stop_reason response) "max_tokens"))
-    (_ nil)))
 
 (defun szum-llm-strip-fences (text)
   "Return TEXT without one Markdown fence wrapping all of it.
@@ -300,6 +367,12 @@ conservative for reasoning models."
 (defvar szum-llm--timeout nil
   "Deadline of the request currently being dispatched.")
 
+(defun szum-llm-estimate-tokens (text)
+  "Return a coarse token estimate for TEXT: one token per four characters.
+
+No tokenizer is involved; the result only scales deadlines and size checks."
+  (ceiling (/ (length text) 4.0)))
+
 (defun szum-llm-timeout-for (text spec)
   "Return the deadline in seconds for a request carrying TEXT to SPEC.
 
@@ -307,7 +380,7 @@ The estimate is coarse but scales the way the work does: input tokens at
 about four characters each, plus an output estimate of 1.5x the input plus
 1000 tokens, capped by the model's :max-tokens.  The result is never below
 `szum-llm-timeout' and never above `szum-llm-timeout-max'."
-  (let* ((input-tokens (ceiling (/ (length text) 4.0)))
+  (let* ((input-tokens (szum-llm-estimate-tokens text))
          (budget (or (plist-get spec :max-tokens) 4096))
          (output-estimate (min budget
                                (+ 1000 (ceiling (* input-tokens 1.5)))))
@@ -316,11 +389,61 @@ about four characters each, plus an output estimate of 1.5x the input plus
          (+ szum-llm-timeout
             (ceiling (* szum-llm-timeout-per-ktoken (/ work 1000.0)))))))
 
+(defun szum-llm-request-budget (spec text &optional expansion)
+  "Return SPEC adjusted so a request carrying TEXT that grows EXPANSION times fits.
+
+EXPANSION is a number: 1.0 for a same-size rewrite (the default), 1.5 for the
+deep rewrite.  Signal `user-error' when the estimated input plus the expected
+output would exceed :context-window or the advertised output ceiling, or when
+the raised request budget would itself exceed the context window.  Otherwise
+return a copy of SPEC with :max-tokens large enough for the expected output,
+capped by :max-output-tokens (or :max-tokens when absent) and never below the
+current budget.  A spec with neither :context-window nor :max-output-tokens is
+returned unchanged, so hand-written legacy rows keep working."
+  (let* ((expansion (or expansion 1.0))
+         (input (szum-llm-estimate-tokens text))
+         (output (ceiling (* input expansion)))
+         (window (plist-get spec :context-window))
+         (ceiling (plist-get spec :max-output-tokens))
+         (current (or (plist-get spec :max-tokens) 4096))
+         (limit (or ceiling current))
+         (label (or (plist-get spec :label) (plist-get spec :model) "model")))
+    (if (and (null window) (null ceiling))
+        spec
+      (when (and window (> (+ input output) window))
+        (user-error
+         "szum-llm: %s: about %d input tokens plus about %d output tokens exceed the model's %d-token context window; select a smaller region or a model with a larger window"
+         label input output window))
+      (when (> output limit)
+        (user-error
+         "szum-llm: %s: the expected output is about %d tokens; the model's output ceiling is %d tokens"
+         label output limit))
+      (let ((budget (min limit (max current output))))
+        (when (and window (> (+ input budget) window))
+          (user-error
+           "szum-llm: %s: about %d input tokens plus a %d-token response budget exceed the model's %d-token context window; select a smaller region or a model with a larger window"
+           label input budget window))
+        (plist-put (copy-sequence spec) :max-tokens budget)))))
+
 (defun szum-llm--strip-bom (string)
   "Return STRING without a leading byte-order mark."
   (if (and (> (length string) 0) (= (aref string 0) #xFEFF))
       (substring string 1)
     string))
+
+(defconst szum-llm--stop-outcomes
+  '((anthropic ("end_turn" . :complete) ("stop_sequence" . :complete)
+               ("max_tokens" . :truncated) ("refusal" . :refused)
+               ("pause_turn" . :stopped) ("tool_use" . :stopped))
+    (openai ("stop" . :complete)
+            ("length" . :truncated)
+            ("content_filter" . :refused)
+            ("tool_calls" . :stopped)
+            ("function_call" . :stopped)))
+  "Provider stop reason to canonical outcome, per wire format.
+
+A reason absent from this table maps to `:stopped', so a new provider value is
+never applied by accident.  A new wire format adds one entry here.")
 
 (defun szum-llm-stop-reason (format response)
   "Return the provider stop reason of RESPONSE for wire FORMAT."
@@ -329,11 +452,31 @@ about four characters each, plus an output estimate of 1.5x the input plus
     ('anthropic (alist-get 'stop_reason response))
     (_ nil)))
 
+(defun szum-llm-response-outcome (format response)
+  "Return the canonical outcome keyword for RESPONSE in wire FORMAT.
+
+One of :complete, :truncated, :refused, :stopped or :unknown.  :unknown means
+no stop reason was reported, which counts as normal completion; an explicit
+but unrecognised reason becomes :stopped, which must not be applied."
+  (let ((reason (szum-llm-stop-reason format response)))
+    (if (null reason)
+        :unknown
+      (or (cdr (assoc reason
+                      (cdr (assq format szum-llm--stop-outcomes))))
+          :stopped))))
+
+(defun szum-llm-acceptable-p (result)
+  "Return non-nil when RESULT may replace the source text.
+
+True for the outcomes :complete and :unknown, false for :truncated, :refused
+and :stopped."
+  (memq (plist-get result :outcome) '(:complete :unknown)))
+
 (defun szum-llm--interpret-response (format status response-body)
   "Classify a transport reply.
 
-Return (ok . PLIST) carrying :text, :stop, :truncated and :format, or
-\(error . MESSAGE).  A body that is not JSON, an empty body, or a redirect
+Return (ok . PLIST) carrying :text, :stop, :truncated, :outcome and :format,
+or (error . MESSAGE).  A body that is not JSON, an empty body, or a redirect
 becomes an error rather than a signal: this runs inside the process
 sentinel, where a signal would strand the caller's callbacks."
   (cond
@@ -343,7 +486,8 @@ sentinel, where a signal would strand the caller's callbacks."
     (condition-case err
         (let* ((body (szum-llm--strip-bom response-body))
                (json (szum-llm-parse-json body))
-               (answer (szum-llm-extract-text format json)))
+               (answer (szum-llm-extract-text format json))
+               (outcome (szum-llm-response-outcome format json)))
           (cond
            ((alist-get 'error json)
             (cons 'error (szum-llm-extract-error body status)))
@@ -354,7 +498,8 @@ sentinel, where a signal would strand the caller's callbacks."
            (t
             (cons 'ok (list :text answer
                             :stop (szum-llm-stop-reason format json)
-                            :truncated (szum-llm-truncated-p format json)
+                            :truncated (eq outcome :truncated)
+                            :outcome outcome
                             :format format)))))
       (error
        (cons 'error (format "unreadable response: %s" err)))))))
@@ -451,10 +596,10 @@ error body to the caller.  curl also gives the request a real timeout."
 (defun szum-llm-complete (spec system text on-success on-error)
   "Ask the model described by SPEC to answer SYSTEM plus user TEXT.
 
-ON-SUCCESS receives a plist with :text, :stop, :truncated and :format;
-ON-ERROR receives a message string.  Both run after this function returns,
-except when the request cannot be built (a missing or malformed secret) or
-the transport rejects it synchronously."
+ON-SUCCESS receives a plist with :text, :stop, :truncated, :outcome and
+:format; ON-ERROR receives a message string.  Both run after this function
+returns, except when the request cannot be built (a missing or malformed
+secret) or the transport rejects it synchronously."
   (let* ((secret (szum-llm-require-secret (plist-get spec :secret-ref)))
          (format (plist-get spec :format))
          (url (szum-llm-endpoint spec))

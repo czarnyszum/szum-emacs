@@ -2,7 +2,7 @@
 
 ;; Author: czarnyszum
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "27.1") (szum-llm "0.1.0"))
+;; Package-Requires: ((emacs "27.1") (szum-llm "0.1.0") (szum-prompt "0.1.0") (szum-transform "0.1.0"))
 ;; Keywords: tools, convenience
 ;; URL: https://github.com/czarnyszum/szum-emacs
 
@@ -13,9 +13,11 @@
 ;; Code is never touched.  `szum-comments-region' in the companion file does
 ;; the same for the active region.
 ;;
-;; This file also holds the pieces both commands share: language detection,
-;; the constitutions (system prompts), the per-language output conventions and
-;; the request/replace machinery.
+;; This file keeps the comment-specific parts: language detection, the
+;; constitutions (system prompts), the per-language output conventions, the
+;; comment scan and protection, and the record framing and reply protocol.
+;; `szum-prompt' assembles the prompts; `szum-transform' runs the request,
+;; applies the answer atomically and shows a result that must not be applied.
 
 ;;; Code:
 
@@ -23,6 +25,8 @@
 (require 'seq)
 (require 'subr-x)
 (require 'szum-llm)
+(require 'szum-prompt)
+(require 'szum-transform)
 
 (defgroup szum-comments nil
   "Rewrite source comments with a large language model."
@@ -125,113 +129,41 @@ The major mode decides; the file extension is the fallback."
        ((and mode (string-match-p "haskell" (symbol-name mode))) 'haskell)
        (t 'other)))))
 
+(defun szum-comments--language-rule (&optional language)
+  "Return the output convention for LANGUAGE, defaulting to the current buffer's."
+  (let ((language (or language (szum-comments-language))))
+    (or (cdr (assq language szum-comments--format-rules))
+        (cdr (assq 'other szum-comments--format-rules)))))
+
 (defun szum-comments-system-prompt (&optional language)
   "Return the system prompt for LANGUAGE, defaulting to the current buffer's."
+  (szum-prompt-system szum-comments-constitution
+                      (szum-comments--language-rule language)))
+
+(defun szum-comments--context (&optional language)
+  "Return the context lines of a whole-span request in LANGUAGE."
   (let* ((language (or language (szum-comments-language)))
-         (rule (or (cdr (assq language szum-comments--format-rules))
-                   (cdr (assq 'other szum-comments--format-rules)))))
-    (concat szum-comments-constitution "\n\n" rule)))
+         (name (if (eq language 'other)
+                   "the language of the file"
+                 (capitalize (symbol-name language)))))
+    (list (format "Language: %s" name)
+          "Rewrite the comments in the following source.")))
 
-(defun szum-comments-user-message (source instructions language)
-  "Return the user message for SOURCE with optional INSTRUCTIONS and LANGUAGE."
-  (let ((language-name (if (eq language 'other)
-                           "the language of the file"
-                         (capitalize (symbol-name language)))))
-    (concat
-     (when (and instructions
-                (not (string-empty-p (string-trim instructions))))
-       (format "Additional instructions from the user:\n%s\n\n"
-               (string-trim instructions)))
-     (format "Language: %s\n\nRewrite the comments in the following source.\n\n%s"
-             language-name source))))
+(defun szum-comments--whole-span-task (source instructions)
+  "Return the task plist for rewriting SOURCE as one span.
 
-(defvar szum-comments-instructions-history nil
-  "Previous additional-instruction strings.
-
-`M-p' in the prompt recalls them.")
-
-(defun szum-comments--read-instructions ()
-  "Read optional free-form instructions; return nil when left blank.
-
-Non-empty input is recorded in `szum-comments-instructions-history'."
-  (let ((text (read-string "Additional instructions (RET for none): "
-                           nil 'szum-comments-instructions-history)))
-    (and text
-         (not (string-empty-p (string-trim text)))
-         (string-trim text))))
-
-(defvar-local szum-comments--pending nil
-  "Non-nil while a request for this buffer is in flight.")
-
-(defvar-local szum-comments--request-id 0
-  "Counter identifying the request currently in flight in this buffer.")
-
-(defun szum-comments--acceptable-p (result)
-  "Return non-nil when RESULT may replace the source.
-
-A truncated answer, or a stop reason other than a normal one, would drop or
-mangle code, so such results are shown to the user instead of applied."
-  (let ((stop (plist-get result :stop)))
-    (and (not (plist-get result :truncated))
-         (or (null stop)
-             (member stop (pcase (plist-get result :format)
-                            ('openai '("stop"))
-                            (_ '("end_turn" "stop_sequence"))))))))
-
-(defun szum-comments--normalise-newlines (text source)
-  "Give TEXT the trailing-newline shape of SOURCE."
-  (cond
-   ((and (string-suffix-p "\n" source)
-         (not (string-suffix-p "\n" text)))
-    (concat text "\n"))
-   ((and (not (string-suffix-p "\n" source))
-         (string-suffix-p "\n" text))
-    (string-remove-suffix "\n" text))
-   (t text)))
-
-(defun szum-comments--unfence (text source)
-  "Strip a wrapping Markdown fence from TEXT unless SOURCE is fenced.
-
-A region selected inside a Markdown or Org fenced block starts and ends with
-a fence; stripping there would delete the user's own delimiters."
-  (if (string-match-p "\\`[ \t]*\\(```\\|~~~\\)" source)
-      text
-    (szum-llm-strip-fences text)))
-
-(defun szum-comments--show-result (text reason)
-  "Show TEXT in a result buffer because it was not applied, for REASON."
-  (let ((buffer (get-buffer-create "*szum-comments result*")))
-    (with-current-buffer buffer
-      (erase-buffer)
-      (insert text)
-      (goto-char (point-min))
-      (setq-local header-line-format (concat "not applied: " reason)))
-    (display-buffer buffer)
-    (message "szum-comments: answer not applied (%s); see *szum-comments result*"
-             reason)))
-
-(defun szum-comments--apply (buffer start end text)
-  "Replace START..END in BUFFER with TEXT.
-
-The change is atomic and goes through `replace-buffer-contents', so point,
-markers and overlays survive and the undo record stays small."
-  (with-current-buffer buffer
-    (when buffer-read-only
-      (user-error "buffer became read-only"))
-    (save-restriction
-      (widen)
-      (let ((from (marker-position start))
-            (to (marker-position end)))
-        (unless (and from to (<= from to))
-          (error "the span is no longer valid"))
-        (atomic-change-group
-          (with-temp-buffer
-            (insert text)
-            (let ((replacement (current-buffer)))
-              (with-current-buffer buffer
-                (save-restriction
-                  (narrow-to-region from to)
-                  (replace-buffer-contents replacement))))))))))
+INSTRUCTIONS is the optional additional-instructions string; the language
+and its output convention come from the current buffer.  The task carries no
+:apply, so the runner replaces the span with the normalised reply, the same
+plain-rewrite path as `szum-text'."
+  (let ((plan (szum-prompt-plan
+               :constitution szum-comments-constitution
+               :conventions (szum-comments--language-rule)
+               :instructions instructions
+               :context (szum-comments--context)
+               :body source)))
+    (list :system (plist-get plan :system)
+          :user (plist-get plan :user))))
 
 (defun szum-comments--comment-open (start)
   "Return the leading delimiter of the comment at START, as written.
@@ -317,30 +249,25 @@ Matching is case-insensitive; the patterns live in
     (seq-some (lambda (regexp) (string-match-p regexp text))
               szum-comments-protected-comment-regexps)))
 
-(defun szum-comments--request-records (comments instructions)
-  "Return the user message for COMMENTS, with optional INSTRUCTIONS.
+(defun szum-comments--request-records (comments)
+  "Return the rendered records for COMMENTS.
 
 COMMENTS is the list returned by `szum-comments--scan-comments'; ids are
 assigned in order from 1.  Each record carries the comment exactly as
 written, then up to two lines of following code in the current buffer,
 framed by `--' and `=='."
-  (concat
-   (when (and instructions
-              (not (string-empty-p (string-trim instructions))))
-     (format "Additional instructions from the user:\n%s\n\n"
-             (string-trim instructions)))
-   (let ((id 0))
-     (mapconcat
-      (lambda (comment)
-        (setq id (1+ id))
-        (let ((context (szum-comments--comment-context
-                        (plist-get comment :end) (point-max))))
-          (format "@%d\n%s\n--\n%s%s==\n"
-                  id
-                  (plist-get comment :text)
-                  context
-                  (if (string-empty-p context) "" "\n"))))
-      comments ""))))
+  (let ((id 0))
+    (mapconcat
+     (lambda (comment)
+       (setq id (1+ id))
+       (let ((context (szum-comments--comment-context
+                       (plist-get comment :end) (point-max))))
+         (format "@%d\n%s\n--\n%s%s==\n"
+                 id
+                 (plist-get comment :text)
+                 context
+                 (if (string-empty-p context) "" "\n"))))
+     comments "")))
 
 (defun szum-comments--parse-reply (reply)
   "Return an alist of (ID . COMMENT-TEXT) parsed from REPLY.
@@ -407,179 +334,65 @@ an error so the caller can show the whole reply and apply nothing."
           (push (cons comment text) validated))))
     (nreverse validated)))
 
-(defun szum-comments--apply-comment-edits (buffer edits)
-  "Replace comment spans in BUFFER according to EDITS.
+(defun szum-comments--records-task (buffer comments instructions)
+  "Return the task plist for rewriting COMMENTS in BUFFER.
 
-Each edit is (START-MARKER END-MARKER TEXT).  Edits are applied from the
-end of the buffer backwards inside one atomic change group, so the
-markers of earlier spans stay valid.  Trailing whitespace is stripped
-from TEXT; the newline that follows a comment lies outside its span and
-is left alone."
-  (with-current-buffer buffer
-    (when buffer-read-only
-      (user-error "buffer became read-only"))
-    (save-restriction
-      (widen)
-      (atomic-change-group
-        (dolist (edit (sort (copy-sequence edits)
-                            (lambda (a b)
-                              (> (marker-position (car a))
-                                 (marker-position (car b))))))
-          (let ((start (car edit))
-                (end (cadr edit))
-                (text (string-trim-right (caddr edit))))
-            (when (or (null (marker-position start))
-                      (null (marker-position end))
-                      (> (marker-position start) (marker-position end)))
-              (error "a comment span is no longer valid"))
-            (delete-region start end)
-            (goto-char start)
-            (insert text)))))))
+INSTRUCTIONS is the optional additional-instructions string.  The :apply
+function parses and validates the reply, then replaces the comment spans
+atomically through `szum-transform-replace-spans'; trailing whitespace is
+stripped because the newline after a comment lies outside its span."
+  (let ((plan (szum-prompt-plan
+               :constitution szum-comments-comment-constitution
+               :instructions instructions
+               :body (szum-comments--request-records comments))))
+    (list :system (plist-get plan :system)
+          :user (plist-get plan :user)
+          :apply
+          (lambda (reply)
+            (let* ((parsed (szum-comments--parse-reply reply))
+                   (validated (szum-comments--validate-reply comments parsed)))
+              (unless validated
+                (error "the reply contains no comment blocks"))
+              (szum-transform-replace-spans
+               buffer
+               (mapcar
+                (lambda (pair)
+                  (let ((comment (car pair)))
+                    (list (copy-marker (plist-get comment :start))
+                          (copy-marker (plist-get comment :end))
+                          (string-trim-right (cdr pair)))))
+                validated)))))))
 
-(defun szum-comments--finish (result context)
-  "Apply RESULT for the request described by CONTEXT.
+(defun szum-comments--run (begin end command)
+  "Rewrite the comments between BEGIN and END, reporting as COMMAND.
 
-CONTEXT is a plist with :buffer, :tick, :command, :id and :apply.  The
-answer is applied only when it is complete and the buffer's modification
-tick is unchanged; otherwise it is shown in the result buffer instead."
-  (let ((buffer (plist-get context :buffer))
-        (tick (plist-get context :tick))
-        (command (plist-get context :command))
-        (id (plist-get context :id))
-        (apply-function (plist-get context :apply)))
-    (when (and (buffer-live-p buffer)
-               (= id (buffer-local-value 'szum-comments--request-id buffer)))
-      (with-current-buffer buffer
-        (setq szum-comments--pending nil)
-        (cond
-         ((/= tick (buffer-chars-modified-tick))
-          (message "%s: buffer changed while waiting; result discarded"
-                   command))
-         ((not (szum-comments--acceptable-p result))
-          (szum-comments--show-result
-           (string-trim (or (plist-get result :text) ""))
-           (if (plist-get result :truncated)
-               "truncated at :max-tokens"
-             (format "stop reason %s" (plist-get result :stop)))))
-         (t
-          (condition-case apply-error
-              (progn
-                (funcall apply-function (plist-get result :text))
-                (message "%s: done" command))
-            (error
-             (szum-comments--show-result
-              (string-trim (or (plist-get result :text) ""))
-              (format "could not apply: %s" apply-error))
-             (message "%s: could not apply the answer (%s)"
-                      command apply-error)))))))))
-
-(defun szum-comments--transform-whole (buffer start end language instructions
-                                              command)
-  "Prepare the whole-span request for BUFFER's START..END.
-
-Return a plist with :system, :user and :apply.  LANGUAGE, INSTRUCTIONS
-and COMMAND are as in `szum-comments--transform'."
-  (let ((source (buffer-substring-no-properties start end)))
-    (when (string-blank-p source)
-      (user-error "%s: nothing to rewrite" command))
-    (list :system (szum-comments-system-prompt language)
-          :user (szum-comments-user-message source instructions language)
-          :apply (lambda (text)
-                   (szum-comments--apply
-                    buffer start end
-                    (szum-comments--normalise-newlines
-                     (szum-comments--unfence text source)
-                     source))))))
-
-(defun szum-comments--transform-comments (buffer comments instructions)
-  "Prepare the comment-extraction request for COMMENTS in BUFFER.
-
-Return a plist with :system, :user and :apply.  INSTRUCTIONS is the
-optional free-form text from the prompt."
-  (list :system szum-comments-comment-constitution
-        :user (szum-comments--request-records comments instructions)
-        :apply
-        (lambda (reply)
-          (let* ((parsed (szum-comments--parse-reply reply))
-                 (validated (szum-comments--validate-reply comments parsed)))
-            (unless validated
-              (error "the reply contains no comment blocks"))
-            (let ((edits (mapcar
-                         (lambda (pair)
-                           (let ((comment (car pair)))
-                             (list (copy-marker (plist-get comment :start))
-                                   (copy-marker (plist-get comment :end))
-                                   (cdr pair))))
-                         validated)))
-            (szum-comments--apply-comment-edits buffer edits))))))
-
-(defun szum-comments--transform (beg end command)
-  "Rewrite the comments between BEG and END, reporting as COMMAND.
-
-The request runs asynchronously; the text is replaced only if the buffer
-has not changed in the meantime and the answer is complete.  In the
-normal path only comment spans are scanned and written; code is never
-sent for rewriting.  A mode without comment syntax falls back to the
-original whole-span request."
-  (when szum-comments--pending
-    (user-error "%s: a request is already running in this buffer" command))
-  (when buffer-read-only
-    (user-error "%s: buffer is read-only" command))
-  (when (string-blank-p (buffer-substring-no-properties beg end))
-    (user-error "%s: nothing to rewrite" command))
-  (let* ((buffer (current-buffer))
-         (start (copy-marker beg))
-         (end (copy-marker end t))
-         (language (szum-comments-language))
-         (model (szum-llm-select-model))
+Prompt for the model and for optional additional instructions, build the
+task for the whole span or for the scanned comments, and hand it to
+`szum-transform-run'.  A mode without comment syntax falls back to the
+whole-span request; a span with no comments that may be sent reports that
+and returns without a request."
+  (let* ((model (szum-llm-select-model))
          (spec (szum-llm-model-spec model))
-         (instructions (szum-comments--read-instructions))
-         ;; Read the tick after the prompts.  An edit made while a prompt
-         ;; was open is then either part of the request or invalidates the
-         ;; tick, never silently applied over a span that no longer matches.
-         (tick (buffer-chars-modified-tick))
-         (id (1+ szum-comments--request-id))
-         (plan
-          (if (null comment-start)
-              (szum-comments--transform-whole buffer start end language
-                                              instructions command)
-            (let ((comments
-                   (seq-remove
-                    (lambda (comment)
-                      (szum-comments--protected-comment-p
-                       (plist-get comment :text)))
-                    (szum-comments--scan-comments start end))))
-              (when comments
-                (szum-comments--transform-comments buffer comments
-                                                   instructions))))))
-    (if (null plan)
-        (message "%s: no comments found" command)
-      (setq szum-comments--request-id id
-            szum-comments--pending t)
-      (message "%s: asking %s..." command (plist-get spec :label))
-      (condition-case err
-          (szum-llm-complete
-           spec
-           (plist-get plan :system)
-           (plist-get plan :user)
-           (lambda (result)
-             (szum-comments--finish
-              result
-              (list :buffer buffer
-                    :tick tick
-                    :command command
-                    :id id
-                    :apply (plist-get plan :apply))))
-           (lambda (error-message)
-             (when (and (buffer-live-p buffer)
-                        (= id (buffer-local-value 'szum-comments--request-id
-                                                  buffer)))
-               (with-current-buffer buffer
-                 (setq szum-comments--pending nil)))
-             (message "%s failed: %s" command error-message)))
-        (error
-         (setq szum-comments--pending nil)
-         (signal (car err) (cdr err)))))))
+         (instructions (szum-prompt-read-instructions)))
+    (if (null comment-start)
+        (szum-transform-run
+         begin end
+         (append (list :command command :spec spec)
+                 (szum-comments--whole-span-task
+                  (buffer-substring-no-properties begin end) instructions)))
+      (let ((comments
+             (seq-remove
+              (lambda (comment)
+                (szum-comments--protected-comment-p
+                 (plist-get comment :text)))
+              (szum-comments--scan-comments begin end))))
+        (if comments
+            (szum-transform-run
+             begin end
+             (append (list :command command :spec spec)
+                     (szum-comments--records-task (current-buffer) comments
+                                                  instructions)))
+          (message "%s: no comments found" command))))))
 
 ;;;###autoload
 (defun szum-comments ()
@@ -590,12 +403,12 @@ reader needs; code is left untouched.  Prompts for a model and for optional
 additional instructions.
 
 An answer cut off at the token budget, or stopped for any reason other than
-normal completion, is shown in `*szum-comments result*' instead of being
+normal completion, is shown in `*szum-transform result*' instead of being
 applied, so a partial answer cannot truncate the buffer."
   (interactive)
   (save-restriction
     (widen)
-    (szum-comments--transform (point-min) (point-max) "szum-comments")))
+    (szum-comments--run (point-min) (point-max) "szum-comments")))
 
 ;;;###autoload
 (defun szum-comments-cancel ()
@@ -603,11 +416,7 @@ applied, so a partial answer cannot truncate the buffer."
 
 The answer is ignored if it arrives later."
   (interactive)
-  (if (not szum-comments--pending)
-      (message "szum-comments: no request is running in this buffer")
-    (setq szum-comments--request-id (1+ szum-comments--request-id)
-          szum-comments--pending nil)
-    (message "szum-comments: request abandoned")))
+  (szum-transform-cancel))
 
 (provide 'szum-comments)
 ;;; szum-comments.el ends here
