@@ -18,7 +18,7 @@
 ;; and the reply is validated against the render record and applied to the
 ;; source buffers, never to files.
 ;;
-;; This file owns the nine commands and the backend between them and the
+;; This file owns the user-facing commands and the backend between them and the
 ;; shared modules: `szum-pinboard' stores the pins, `szum-draft' renders the
 ;; request, `szum-holes' finds the holes a fill request fills, `szum-patch'
 ;; validates and applies the reply, `szum-prompt' assembles the prompts,
@@ -704,6 +704,78 @@ while one runs."
                                                    model)))
         (szum-instruments--run (car stored) (cdr stored) model
                                (car installed))))))
+
+;;; Bulk clearing
+
+(defun szum-instruments--pins-of-kinds (board kinds)
+  "Return the pins of BOARD whose kind is one of KINDS, in rendering order."
+  (let (pins)
+    (dolist (pin (szum-pinboard-ordered board) (nreverse pins))
+      (when (memq (plist-get pin :kind) kinds)
+        (push pin pins)))))
+
+(defun szum-instruments--refresh-draft-if-shown (board)
+  "Refresh the draft for BOARD when a draft buffer already exists.
+
+Unlike the pin commands, a clear command does not create the draft: it only
+keeps a draft that is already shown in sync with the pinboard."
+  (when (get-buffer szum-draft-buffer-name)
+    (szum-instruments--refresh-draft board)))
+
+(defun szum-instruments--clear-pins (command description pins board)
+  "Remove PINS from BOARD after confirmation.
+COMMAND names the command in messages and DESCRIPTION names one removed pin,
+for example \"goal pin\".  Report how many were removed and refresh a shown
+draft; do nothing when PINS is empty."
+  (let ((count (length pins)))
+    (cond
+     ((zerop count)
+      (message "%s: no %ss to remove" command description))
+     ((not (y-or-n-p (format "Remove all %d %s%s? " count description
+                             (if (= count 1) "" "s"))))
+      (message "%s: cancelled" command))
+     (t
+      (dolist (pin pins)
+        (szum-pinboard-remove board (plist-get pin :id)))
+      (szum-instruments--refresh-draft-if-shown board)
+      (message "%s: removed %d %s%s" command count description
+               (if (= count 1) "" "s"))))))
+
+;;;###autoload
+(defun szum-clear-goals ()
+  "Remove every goal pin from the current workspace.
+Context and persistent pins are kept.  Ask for confirmation, report how many
+were removed, and refresh the draft when it is shown."
+  (interactive)
+  (let ((board (szum-instruments--board)))
+    (szum-instruments--clear-pins
+     "szum-clear-goals" "goal pin"
+     (szum-instruments--pins-of-kinds board '(goal))
+     board)))
+
+;;;###autoload
+(defun szum-clear-context ()
+  "Remove every context and persistent pin from the current workspace.
+Goal pins are kept.  Ask for confirmation, report how many were removed, and
+refresh the draft when it is shown."
+  (interactive)
+  (let ((board (szum-instruments--board)))
+    (szum-instruments--clear-pins
+     "szum-clear-context" "context pin"
+     (szum-instruments--pins-of-kinds board '(context persistent))
+     board)))
+
+;;;###autoload
+(defun szum-clear-pinboard ()
+  "Remove every pin from the current workspace.
+Ask for confirmation, report how many were removed, and refresh the draft when
+it is shown."
+  (interactive)
+  (let ((board (szum-instruments--board)))
+    (szum-instruments--clear-pins
+     "szum-clear-pinboard" "pin"
+     (szum-pinboard-pins board)
+     board)))
 
 (provide 'szum-instruments)
 ;;; szum-instruments.el ends here
