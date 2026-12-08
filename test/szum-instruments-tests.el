@@ -173,7 +173,7 @@ the wrong workspace is visible instead of being silently accepted."
   ;; insertion order.  Two builds of the same pinboard are byte-identical.
   (szum-instruments-tests--with-workspace
       '(("main.el" .
-         "AAA persistent\nBBB context one\nCCC context two\nDDD goal one\nEEE goal two\nFFF late\n"))
+         "AAA persistent\nBBB context one\nCCC context two\nDDD goal one\nEEE goal two\nFFF late\nGGG region goal\nHHH region context\nIII region persistent\n(defun sample ()\n  nil)\n"))
     (let ((buffer (szum-instruments-tests--open)))
       (unwind-protect
           (with-current-buffer buffer
@@ -215,7 +215,42 @@ the wrong workspace is visible instead of being silently accepted."
                                             (buffer-string)))
                     (should (string-match-p "FFF late" (buffer-string)))
                     (should-not (= tick
-                                   (buffer-chars-modified-tick))))))))
+                                   (buffer-chars-modified-tick)))))
+                ;; Region-taking pin commands consume the region and clear its
+                ;; highlight; a defun taken at point has none to clear.
+                (dolist (case '((szum-insert-goal goal 7 "GGG region goal")
+                                (szum-pin-region context 8 "HHH region context")
+                                (szum-pin-context persistent 9 "III region persistent")))
+                  (let ((command (nth 0 case))
+                        (kind (nth 1 case))
+                        (line (nth 2 case))
+                        (text (nth 3 case)))
+                    (szum-test-activate-region
+                     (car (szum-instruments-tests--line-bounds line))
+                     (cdr (szum-instruments-tests--line-bounds line)))
+                    (should (use-region-p))
+                    (call-interactively command)
+                    (should-not mark-active)
+                    (should (cl-find-if
+                             (lambda (pin) (eq (plist-get pin :kind) kind))
+                             (szum-pinboard-pins (szum-pinboard-current))))
+                    (with-current-buffer draft
+                      (should (string-match-p (regexp-quote text)
+                                              (buffer-string))))))
+                ;; A defun at point is captured without an active region.
+                (goto-char (point-min))
+                (search-forward "(defun sample")
+                (forward-line 1)
+                (search-forward "nil")
+                (deactivate-mark)
+                (should-not mark-active)
+                (call-interactively #'szum-insert-goal)
+                (should-not mark-active)
+                (should (cl-find-if
+                         (lambda (pin)
+                           (string-match-p "defun sample"
+                                           (plist-get pin :text)))
+                         (szum-pinboard-pins (szum-pinboard-current)))))))
         (set-buffer-modified-p nil)))))
 
 ;;; Draft faces

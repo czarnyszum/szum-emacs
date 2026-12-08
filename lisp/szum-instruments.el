@@ -373,16 +373,21 @@ when none of those gives a fragment."
 
 The draft buffer is generated, so pinning from it is refused; the fragment
 belongs to a buffer visiting a file, and that file becomes the pin's
-reference."
+reference.  A fragment taken from an active region consumes it and deselects
+the mark, like any other region-consuming command; a `defun' taken at point
+had no region to clear."
   (when (derived-mode-p 'szum-draft-mode)
     (user-error
      "szum-instruments: the draft is generated; pin the fragment in its source buffer"))
   (unless (buffer-file-name)
     (user-error "szum-instruments: the buffer is not visiting a file"))
-  (let* ((bounds (szum-instruments--fragment-bounds))
+  (let* ((region-p (use-region-p))
+         (bounds (szum-instruments--fragment-bounds))
          (board (szum-pinboard-current))
          (pin (szum-pinboard-add board kind (buffer-file-name)
                                  (car bounds) (cdr bounds))))
+    (when region-p
+      (deactivate-mark))
     (szum-instruments--refresh-draft board)
     (message "szum-instruments: added %s pin %d" kind (plist-get pin :id))
     pin))
