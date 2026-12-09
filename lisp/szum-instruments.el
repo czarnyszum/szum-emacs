@@ -51,16 +51,10 @@ draft and every request much larger than the user intended."
   :type 'boolean
   :group 'szum-instruments)
 
-(defcustom szum-instruments-fill-reasoning "max"
-  "Reasoning level requested by `szum-fill'.
-A string must be a level the chosen model advertises; nil requests none.  A
-model that advertises no levels ignores this option.  A prefix argument to
-`szum-fill' prompts for a level for that call only.
-
-Reasoning materially improves protocol compliance and materially increases
-cost per request: a `sol-6.2' fill at `max' measured roughly 0.7-1.0 per call."
-  :type '(choice (const :tag "No reasoning" nil) string)
-  :group 'szum-instruments)
+;; The fill-only option moved to `szum-llm-reasoning-default'; the old name is
+;; left unbound so a stale init setting cannot look effective.
+(make-obsolete-variable 'szum-instruments-fill-reasoning
+                        'szum-llm-reasoning-default "0.1.0")
 
 ;;; Constitutions
 
@@ -376,19 +370,6 @@ unlike buffer positions, stay valid while the prompt is open."
      (t
       (list (szum-instruments--target '(goal)))))))
 
-(defun szum-instruments--read-fill-reasoning (model)
-  "Prompt for a fill reasoning level supported by MODEL.
-Return `szum-instruments-fill-reasoning' without prompting when the model
-advertises no reasoning levels."
-  (let* ((spec (szum-llm-model-spec model))
-         (levels (szum-llm-reasoning-levels spec)))
-    (if levels
-        (completing-read "Fill reasoning level: " levels nil t nil nil
-                         (if (member szum-instruments-fill-reasoning levels)
-                             szum-instruments-fill-reasoning
-                           (szum-llm-reasoning-highest spec)))
-      szum-instruments-fill-reasoning)))
-
 (defun szum-instruments--refresh-draft ()
   "Render the live pins into the draft buffer and show it.
 
@@ -559,15 +540,15 @@ context pins raise the denominator and never the expected reply size."
      (/ (float (szum-instruments--named-chars targets))
         (max 1 (length user-text)))))
 
-(defun szum-instruments--prepare (request target model)
+(defun szum-instruments--prepare (request target model &optional reasoning)
   "Validate REQUEST about goal pins TARGET and render it into the draft.
 
 TARGET is a goal pin id or a list of them.  The pins are read from their
 overlays, so an in-session edit is validated, rendered and sent at its current
-position.  MODEL is stored with the request so it can be sent without
-prompting again.  Return (RENDER . DRAFT): the render installed in the draft
-buffer and that buffer.  Do not send; `szum-instruments-send' and `szum-send'
-run the request after this."
+position.  MODEL and REASONING are stored with the request so it can be sent
+again without prompting.  Return (RENDER . DRAFT): the render installed in the
+draft buffer and that buffer.  Do not send; `szum-instruments-send' and
+`szum-send' run the request after this."
   (unless (memq request '(refine fill consult))
     (user-error "szum-instruments: unknown request %S" request))
   (let* ((targets (szum-instruments--target-set target)))
@@ -577,18 +558,19 @@ run the request after this."
       (with-current-buffer draft
         (szum-draft-install render)
         (setq szum-draft--request (cons request targets)
-              szum-draft--model model))
+              szum-draft--model model
+              szum-draft--reasoning reasoning))
       (cons render draft))))
 
 (defun szum-instruments--run (request target model render &optional reasoning)
   "Run REQUEST about goal pins TARGET through MODEL with RENDER installed.
 
-TARGET is a goal pin id or a list of them.  REASONING is the fill reasoning
-level, or nil for none.  The current buffer must be the draft buffer, holding
-RENDER as its installed render.  Store the request, the target list and MODEL
-in the draft buffer-locals, then hand the task to `szum-transform-run'.
-`refine' and `consult' request the model's highest reasoning level; `fill'
-requests REASONING.
+TARGET is a goal pin id or a list of them.  REASONING is the level to request,
+or nil for none; the interactive commands choose it with
+`szum-llm-select-reasoning'.  The current buffer must be the draft buffer,
+holding RENDER as its installed render.  Store the request, the target list,
+MODEL and REASONING in the draft buffer-locals, then hand the task to
+`szum-transform-run'.
 
 The runner owns the pending state, the stale guard, the result buffer and
 cancellation, so this function neither checks nor clears them.  The draft is
@@ -601,16 +583,15 @@ the reply is applied later, when the draft is read-only again."
                 :context context
                 :body (szum-instruments--request-body request targets)))
          (spec (szum-llm-model-spec model))
-         (spec (if (eq request 'fill)
-                   (szum-llm-with-reasoning spec reasoning)
-                 (szum-llm-with-max-reasoning spec)))
+         (spec (szum-llm-with-reasoning spec reasoning))
          (spec (szum-llm-request-budget
                 spec (plist-get plan :user)
                 (szum-instruments--expansion request targets
                                              (plist-get plan :user))
                 (plist-get plan :system))))
     (setq szum-draft--request (cons request targets)
-          szum-draft--model model)
+          szum-draft--model model
+          szum-draft--reasoning reasoning)
     (let ((buffer-read-only nil))
       (szum-transform-run
        (point-min) (point-max)
@@ -625,40 +606,44 @@ the reply is applied later, when the draft is read-only again."
   "Prepare and immediately send REQUEST about goal pins TARGET through MODEL.
 
 REQUEST is `refine', `fill' or `consult'; TARGET is a goal pin id or a list of
-them, MODEL a model id from `szum-llm-models', and REASONING the fill
-reasoning level or nil for none.  This is the one-step form used by the
-interactive request commands, tests and programmatic callers: validate,
-render the draft, store the request, the target list and the model, then run
-the request in the draft buffer.
+them, MODEL a model id from `szum-llm-models', and REASONING the level to
+request or nil for none.  This is the one-step form used by the interactive
+request commands, tests and programmatic callers: validate, render the draft,
+store the request, the target list, the model and the reasoning, then run the
+request in the draft buffer.
 
 Return nil immediately: the reply arrives asynchronously."
-  (let ((installed (szum-instruments--prepare request target model)))
+  (let ((installed (szum-instruments--prepare request target model reasoning)))
     (with-current-buffer (cdr installed)
       (szum-instruments--run request target model (car installed) reasoning))))
 
 ;;; Request commands
 
 ;;;###autoload
-(defun szum-refine (target model)
+(defun szum-refine (target model &optional reasoning)
   "Refine one or more goal pins into subgoals, asking MODEL for edit blocks.
 
-TARGET is a goal pin id or a list of ids.  The model may add intermediate types
-and functions; the bodies it leaves unimplemented are holes written as
-`szum-hole' plus a quoted description, so a later `szum-fill' has something to
-fill.  Each named goal is refined independently and the definitions added
-belong inside that same goal.  Runs at the model's highest reasoning level.
+TARGET is a goal pin id or a list of ids.  REASONING is the level to request,
+or nil for none; interactively `szum-llm-reasoning-default' supplies it.  The
+model may add intermediate types and functions; the bodies it leaves
+unimplemented are holes written as `szum-hole' plus a quoted description, so a
+later `szum-fill' has something to fill.  Each named goal is refined
+independently and the definitions added belong inside that same goal.
 
 Interactively the request names the pin at point, or a pin chosen with
-completion elsewhere, resolved before the model prompt; with a prefix
-argument it names every goal pin, and with two prefix arguments it names
-several goals selected with completion.  The request does not change the
-draft, so the command validates the pinboard, renders the draft once more to
-include the latest pins, and sends at once.  The reply is applied to the goal
-buffers, never to the files on disk; `undo' rejects it."
+completion elsewhere, resolved before the model prompt; the reasoning level is
+selected from the model's levels.  With a prefix argument it names every goal
+pin, and with two prefix arguments it names several goals selected with
+completion.  The request does not change the draft, so the command validates
+the pinboard, renders the draft once more to include the latest pins, and
+sends at once.  The reply is applied to the goal buffers, never to the files
+on disk; `undo' rejects it."
   (interactive
-   (list (szum-instruments--read-targets 'refine)
-         (szum-llm-select-model)))
-  (szum-instruments-send 'refine target model))
+   (let* ((target (szum-instruments--read-targets 'refine))
+          (model (szum-llm-select-model))
+          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model))))
+     (list target model reasoning)))
+  (szum-instruments-send 'refine target model reasoning))
 
 ;;;###autoload
 (defun szum-fill (target model &optional reasoning)
@@ -666,83 +651,84 @@ buffers, never to the files on disk; `undo' rejects it."
 
 TARGET is a goal pin id or a list of ids.  Every goal named explicitly must
 have a hole: otherwise the command signals a `user-error' naming the goal.
-REASONING is the level requested for this call; nil requests none, and the
-option `szum-instruments-fill-reasoning' supplies the default.  Reasoning
-materially improves protocol compliance and materially increases cost.
+REASONING is the level to request, or nil for none; interactively
+`szum-llm-reasoning-default' supplies it.  Reasoning materially improves
+protocol compliance and materially increases cost.
 
 Interactively the request names the pin at point, or a pin chosen with
-completion elsewhere, resolved before the model prompt; with a prefix
-argument it also prompts for a reasoning level among the model's advertised
-levels, and names every goal with a hole, skipping the others with a message;
-with two prefix arguments it prompts for a level and names several goals
-selected with completion, each of which must have a hole.  The request does
-not change the draft, so the command validates the pinboard, renders the draft
-once more to include the latest pins, and sends at once.  The reply is applied
-to the goal buffers, never to the files on disk; `undo' rejects it."
+completion elsewhere, resolved before the model prompt; the reasoning level is
+selected from the model's levels.  With a prefix argument it names every goal
+with a hole, skipping the others with a message; with two prefix arguments it
+names several goals selected with completion, each of which must have a hole.
+The request does not change the draft, so the command validates the pinboard,
+renders the draft once more to include the latest pins, and sends at once.  The
+reply is applied to the goal buffers, never to the files on disk; `undo'
+rejects it."
   (interactive
    (let* ((target (szum-instruments--read-targets 'fill))
           (model (szum-llm-select-model))
-          (reasoning (if current-prefix-arg
-                         (szum-instruments--read-fill-reasoning model)
-                       szum-instruments-fill-reasoning)))
+          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model))))
      (list target model reasoning)))
-  (szum-instruments-send 'fill target model
-                         (or reasoning szum-instruments-fill-reasoning)))
+  (szum-instruments-send 'fill target model reasoning))
 
 ;;;###autoload
-(defun szum-consult (target model)
+(defun szum-consult (target model &optional reasoning)
   "Ask MODEL the question in one or more goal pins, with the other pins as context.
 
-TARGET is a goal pin id or a list of ids.  The answer is shown in
-`*szum consult*' and nothing in the user's buffers changes.  One prose section
-per named goal is requested, each headed `Pin <id>:`; a single goal gets plain
-prose.  Runs at the model's highest reasoning level.
+TARGET is a goal pin id or a list of ids.  REASONING is the level to request,
+or nil for none; interactively `szum-llm-reasoning-default' supplies it.  The
+answer is shown in `*szum consult*' and nothing in the user's buffers changes.
+One prose section per named goal is requested, each headed `Pin <id>:`; a
+single goal gets plain prose.
 
 Interactively the request names the pin at point, or a pin chosen with
-completion elsewhere, resolved before the model prompt; with a prefix
-argument it names every goal pin, and with two prefix arguments it names
-several goals selected with completion.  The request does not change the
-draft, so the command validates the pinboard, renders the draft once more to
-include the latest pins, and sends at once."
+completion elsewhere, resolved before the model prompt; the reasoning level is
+selected from the model's levels.  With a prefix argument it names every goal
+pin, and with two prefix arguments it names several goals selected with
+completion.  The request does not change the draft, so the command validates
+the pinboard, renders the draft once more to include the latest pins, and
+sends at once."
   (interactive
-   (list (szum-instruments--read-targets 'consult)
-         (szum-llm-select-model)))
-  (szum-instruments-send 'consult target model))
+   (let* ((target (szum-instruments--read-targets 'consult))
+          (model (szum-llm-select-model))
+          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model))))
+     (list target model reasoning)))
+  (szum-instruments-send 'consult target model reasoning))
 
 ;;;###autoload
 (defun szum-send ()
   "Retry or re-send the request stored in the draft buffer.
 
 `szum-refine', `szum-fill' and `szum-consult' send as soon as the target and
-model are settled, and store the request, its named goal pins and the model in
-the draft buffer.  This command repeats that request after a failure, after
-`szum-transform-cancel', or deliberately: it re-validates every stored goal
-against the current pinboard -- the pinboard may have changed since the send --
-and rebuilds the draft from the current pins, then sends it.  A stored goal
-that no longer resolves signals a `user-error' naming it; the stored set is
-never silently shrunk.
+model are settled, and store the request, its named goal pins, the model and
+the reasoning level in the draft buffer.  This command repeats that request
+after a failure, after `szum-transform-cancel', or deliberately: it
+re-validates every stored goal against the current pinboard -- the pinboard may
+have changed since the send -- and rebuilds the draft from the current pins,
+then sends it.  A stored goal that no longer resolves signals a `user-error'
+naming it; the stored set is never silently shrunk.
 
 The request can be re-sent from any buffer: the pinboard is global, so the
-stored target ids mean the same pins everywhere.  The request, target list and
-model stay stored after completion, so it can be used again.
-`szum-transform-cancel' abandons a request in flight; a second send is refused
-while one runs."
+stored target ids mean the same pins everywhere.  The request, target list,
+model and reasoning level stay stored after completion, so it can be used
+again.  `szum-transform-cancel' abandons a request in flight; a second send is
+refused while one runs."
   (interactive)
   (let* ((draft (get-buffer szum-draft-buffer-name))
          (stored (and draft
                       (buffer-local-value 'szum-draft--request draft)))
          (model (and draft
-                     (buffer-local-value 'szum-draft--model draft))))
+                     (buffer-local-value 'szum-draft--model draft)))
+         (reasoning (and draft
+                         (buffer-local-value 'szum-draft--reasoning draft))))
     (unless stored
       (user-error "szum-send: the draft has no stored request; run szum-refine, szum-fill or szum-consult first"))
     (unless model
       (user-error "szum-send: the draft has no stored model"))
     (with-current-buffer draft
       (let* ((request (car stored))
-             (reasoning (and (eq request 'fill)
-                             szum-instruments-fill-reasoning))
              (installed (szum-instruments--prepare request (cdr stored)
-                                                    model)))
+                                                    model reasoning)))
         (szum-instruments--run request (cdr stored) model
                                (car installed) reasoning)))))
 

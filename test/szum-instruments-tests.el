@@ -400,6 +400,29 @@ send returns first and the reply is applied afterwards."
                               "DEFINE goal body\n"))))))
         (set-buffer-modified-p nil))))
 
+(ert-deftest szum-instruments-test-reasoning-threaded ()
+  ;; The explicit reasoning argument reaches the wire and is stored so a
+  ;; `szum-send' retry repeats the same level.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "DEFINE goal body\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((goal (szum-instruments-tests--add-pin 'goal 1)))
+              (szum-instruments-tests--with-transport
+               (szum-instruments-tests--capturing-transport)
+               (szum-instruments-send 'refine (szum-pin-id goal)
+                                      "sol-6.2" "high")
+               (should (equal (alist-get 'reasoning_effort
+                                         (car (last szum-test-requests)))
+                              "high"))
+               (let ((draft (szum-instruments-tests--draft)))
+                 (should (equal (buffer-local-value 'szum-draft--reasoning draft)
+                                "high"))
+                 (with-current-buffer draft
+                   (szum-transform-cancel))))))
+        (set-buffer-modified-p nil)))))
+
 ;;; Holes
 
 (ert-deftest szum-instruments-test-hole-detection ()

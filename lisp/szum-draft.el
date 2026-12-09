@@ -66,6 +66,9 @@ property: it never alters the rendered text."
 (defvar-local szum-draft--model nil
   "The model id of the last send, or nil.")
 
+(defvar-local szum-draft--reasoning nil
+  "The reasoning level of the last send, or nil for none.")
+
 (cl-defstruct (szum-draft-render (:constructor szum-draft-render-create))
   "One rendering of a pinboard.
 

@@ -119,6 +119,15 @@ Nil means the most recently used model, or the first entry of
   :type '(choice (const :tag "Most recent" nil) string)
   :group 'szum-llm)
 
+(defcustom szum-llm-reasoning-default "max"
+  "Reasoning level offered by `szum-llm-select-reasoning'.
+`szum-refine', `szum-fill' and `szum-consult' request it interactively.
+Nil requests no reasoning.  A model that advertises no levels receives none
+and messages once; a configured level the chosen model does not advertise is
+refused before the request."
+  :type '(choice (const :tag "No reasoning" nil) string)
+  :group 'szum-llm)
+
 (defvar szum-llm-model-history nil
   "Model ids chosen most recently first.
 
@@ -199,6 +208,34 @@ This is the one entry point plugins use for model selection, so that growing
             (cons chosen
                   (delete chosen (copy-sequence szum-llm-model-history))))
       chosen)))
+
+(defvar szum-llm--no-levels-message-shown nil
+  "Non-nil once the no-reasoning-levels message has been shown this session.")
+
+(defun szum-llm-select-reasoning (spec)
+  "Return the reasoning level SPEC should request, or nil for none.
+
+Return `szum-llm-reasoning-default' when SPEC advertises it, and nil when the
+option itself is nil.  Signal `user-error' when SPEC advertises levels but not
+the configured one, naming the supported levels.  When SPEC advertises none,
+return nil and message once per session: a configured level is never dropped
+silently."
+  (let ((level szum-llm-reasoning-default)
+        (levels (szum-llm-reasoning-levels spec)))
+    (cond
+     ((null level) nil)
+     ((null levels)
+      (unless szum-llm--no-levels-message-shown
+        (setq szum-llm--no-levels-message-shown t)
+        (message "szum-llm: model %s advertises no reasoning levels; not sending %s"
+                 (szum-llm-spec-label spec) level))
+      nil)
+     ((member level levels) level)
+     (t
+      (user-error
+       "szum-llm: model %s does not advertise reasoning level %s (levels: %s)"
+       (szum-llm-spec-label spec) level
+       (string-join levels ", "))))))
 
 (defun szum-llm-endpoint (spec)
   "Return the completion URL described by SPEC."

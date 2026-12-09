@@ -126,15 +126,16 @@ budget is never applied.
 
 A model with reasoning has an ordered ladder (`minimal` … `max`) and a
 `:reasoning-highest` level: `max` on 13 rows, `high` on the three Gemini rows.
-`szum-text-deep` and instrument refine/consult request that highest level;
-`fill` requests `szum-instruments-fill-reasoning` (`max` by default) and the
-text/comment commands request none. Reasoning materially improves protocol
-compliance and materially increases cost per request: a `sol-6.2` fill at
-`max` measured roughly 0.7–1.0 per call. Anthropic rows receive adaptive
-`thinking` plus `output_config.effort`; OpenAI rows receive
-`reasoning_effort`. A model with no levels (the two DeepSeek rows) sends no
-reasoning for a fill and is rejected before any other request where a level
-is required.
+`szum-text-deep` requests that highest level; `refine`, `fill` and `consult`
+request `szum-llm-reasoning-default` (`max` by default) and the text/comment
+commands request none. Reasoning materially improves protocol compliance and
+materially increases cost per request: a `sol-6.2` fill at `max` measured
+roughly 0.7–1.0 per call. Anthropic rows receive adaptive `thinking` plus
+`output_config.effort`; OpenAI rows receive `reasoning_effort`. A model with
+no levels (the two DeepSeek rows) receives no reasoning for an instrument
+request, with one message, and `szum-text-deep` rejects it. Because the three
+Gemini rows top out at `high`, the default `max` is refused there; set
+`szum-llm-reasoning-default` to `high` for those rows.
 
 The deadline is `szum-llm-timeout` plus `szum-llm-timeout-per-ktoken` per 1000
 tokens of estimated input plus granted budget, capped by
@@ -199,10 +200,9 @@ that kind it only messages. An empty pinboard renders as `0 pins`.
 resolve the target before prompting and re-render the draft before sending.
 Without a prefix the target is the pin at point in the draft or a source
 buffer, else one chosen with completion; `C-u` names every goal, `C-u C-u`
-selects several, and for `fill` either prefix also prompts for a reasoning
-level for that call. Every explicitly named fill goal must have a hole; `C-u`
-skips goals without one. `refine` and `consult` request the highest reasoning
-level; `fill` requests `szum-instruments-fill-reasoning`.
+selects several. Every explicitly named fill goal must have a hole; `C-u`
+skips goals without one. All three then select the model and request
+`szum-llm-reasoning-default`.
 
 ## Draft and reply protocol
 
@@ -318,6 +318,7 @@ extension; other text commands do not detect a language.
 | --- | --- | --- |
 | `szum-llm-models` | 18 entries | Model registry |
 | `szum-llm-model-default` | `nil` | Pinned default; nil uses the most recent model |
+| `szum-llm-reasoning-default` | `"max"` | Reasoning level for refine, fill and consult; nil requests none, an unsupported level refuses the request, a model without levels gets none after one message |
 | `szum-llm-credentials-file` | `~/.dsh/.credentials.yaml` | Secret store |
 | `szum-llm-timeout` | `60` | Floor for the computed deadline, in seconds |
 | `szum-llm-timeout-per-ktoken` | `20` | Seconds per 1000 estimated tokens |
@@ -329,7 +330,6 @@ extension; other text commands do not detect a language.
 | `szum-text-deep-constitution` | see `lisp/szum-text.el` | `szum-text-deep` prompt |
 | `szum-hole-tokens` | per-mode alist | Language placeholder tokens treated as holes |
 | `szum-instruments-whole-buffer-when-empty` | `nil` | Pin the whole buffer when there is no region and no `defun` |
-| `szum-instruments-fill-reasoning` | `"max"` | Reasoning level for `szum-fill`; nil requests none, a prefix argument prompts per call. Reasoning improves protocol compliance and raises cost |
 | `szum-draft-buffer-name` | `"*szum draft*"` | Draft buffer name |
 
 Faces:
@@ -398,6 +398,8 @@ status 0 when no credential is available, and exits non-zero otherwise.
   truncation retry. Use `szum-llm-response-outcome` and
   `szum-llm-acceptable-p` for the verdict, and `szum-prompt-plan` for prompt
   assembly. The result buffer is `*szum-transform result*`.
+- `szum-instruments-fill-reasoning` is gone; `szum-llm-reasoning-default`
+  replaces it; a stale setting of the old name does nothing.
 
 ## Layout
 

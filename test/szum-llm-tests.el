@@ -360,6 +360,38 @@ STOP nil means the response reports no stop reason."
                   :reasoning)
                  "high")))
 
+(ert-deftest szum-llm-test-select-reasoning ()
+  ;; The configured default is chosen when advertised, refused when not, and
+  ;; replaced by nil with one message when the model has no levels.
+  (let ((szum-llm-reasoning-default "max")
+        (szum-llm--no-levels-message-shown nil))
+    (should (equal (szum-llm-select-reasoning (szum-llm-model-spec "opus-5.5"))
+                   "max"))
+    (setq szum-llm-reasoning-default "high")
+    (should (equal (szum-llm-select-reasoning (szum-llm-model-spec "sol-6.2"))
+                   "high"))
+    (setq szum-llm-reasoning-default nil)
+    (should-not (szum-llm-select-reasoning (szum-llm-model-spec "opus-5.5")))
+    (setq szum-llm-reasoning-default "xhigh")
+    (let ((message (condition-case err
+                       (progn (szum-llm-select-reasoning
+                               (szum-llm-model-spec "gemini-4-carbon"))
+                              nil)
+                     (user-error (error-message-string err)))))
+      (should message)
+      (should (string-match-p "high" message)))
+    (setq szum-llm-reasoning-default "max")
+    (let (messages)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format-string &rest arguments)
+                   (push (apply #'format format-string arguments) messages))))
+        (should-not (szum-llm-select-reasoning
+                     (szum-llm-model-spec "deepseek-v4-pro")))
+        (should-not (szum-llm-select-reasoning
+                     (szum-llm-model-spec "deepseek-v4-pro")))
+        (should (= 1 (length messages)))
+        (should (string-match-p "no reasoning levels" (car messages)))))))
+
 (ert-deftest szum-llm-test-with-max-reasoning ()
   (let* ((original (szum-llm-model-spec "opus-5.5"))
          (raised (szum-llm-with-max-reasoning original)))
