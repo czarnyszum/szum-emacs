@@ -566,7 +566,7 @@ draft buffer and that buffer.  Do not send; `szum-instruments-send' and
   "Run REQUEST about goal pins TARGET through MODEL with RENDER installed.
 
 TARGET is a goal pin id or a list of them.  REASONING is the level to request,
-or nil for none; the interactive commands choose it with
+or nil for none; the interactive commands prompt for it with
 `szum-llm-select-reasoning'.  The current buffer must be the draft buffer,
 holding RENDER as its installed render.  Store the request, the target list,
 MODEL and REASONING in the draft buffer-locals, then hand the task to
@@ -624,7 +624,8 @@ Return nil immediately: the reply arrives asynchronously."
   "Refine one or more goal pins into subgoals, asking MODEL for edit blocks.
 
 TARGET is a goal pin id or a list of ids.  REASONING is the level to request,
-or nil for none; interactively `szum-llm-reasoning-default' supplies it.  The
+or nil for none; interactively prompted from the model's levels, starting at
+`szum-llm-reasoning-default'.  The
 model may add intermediate types and functions; the bodies it leaves
 unimplemented are holes written as `szum-hole' plus a quoted description, so a
 later `szum-fill' has something to fill.  Each named goal is refined
@@ -641,7 +642,7 @@ on disk; `undo' rejects it."
   (interactive
    (let* ((target (szum-instruments--read-targets 'refine))
           (model (szum-llm-select-model))
-          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model))))
+          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model) t)))
      (list target model reasoning)))
   (szum-instruments-send 'refine target model reasoning))
 
@@ -651,9 +652,9 @@ on disk; `undo' rejects it."
 
 TARGET is a goal pin id or a list of ids.  Every goal named explicitly must
 have a hole: otherwise the command signals a `user-error' naming the goal.
-REASONING is the level to request, or nil for none; interactively
-`szum-llm-reasoning-default' supplies it.  Reasoning materially improves
-protocol compliance and materially increases cost.
+REASONING is the level to request, or nil for none; interactively prompted
+from the model's levels, starting at `szum-llm-reasoning-default'.  Reasoning
+materially improves protocol compliance and materially increases cost.
 
 Interactively the request names the pin at point, or a pin chosen with
 completion elsewhere, resolved before the model prompt; the reasoning level is
@@ -667,7 +668,7 @@ rejects it."
   (interactive
    (let* ((target (szum-instruments--read-targets 'fill))
           (model (szum-llm-select-model))
-          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model))))
+          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model) t)))
      (list target model reasoning)))
   (szum-instruments-send 'fill target model reasoning))
 
@@ -676,7 +677,8 @@ rejects it."
   "Ask MODEL the question in one or more goal pins, with the other pins as context.
 
 TARGET is a goal pin id or a list of ids.  REASONING is the level to request,
-or nil for none; interactively `szum-llm-reasoning-default' supplies it.  The
+or nil for none; interactively prompted from the model's levels, starting at
+`szum-llm-reasoning-default'.  The
 answer is shown in `*szum consult*' and nothing in the user's buffers changes.
 One prose section per named goal is requested, each headed `Pin <id>:`; a
 single goal gets plain prose.
@@ -691,7 +693,7 @@ sends at once."
   (interactive
    (let* ((target (szum-instruments--read-targets 'consult))
           (model (szum-llm-select-model))
-          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model))))
+          (reasoning (szum-llm-select-reasoning (szum-llm-model-spec model) t)))
      (list target model reasoning)))
   (szum-instruments-send 'consult target model reasoning))
 

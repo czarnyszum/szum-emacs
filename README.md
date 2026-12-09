@@ -127,15 +127,15 @@ budget is never applied.
 A model with reasoning has an ordered ladder (`minimal` … `max`) and a
 `:reasoning-highest` level: `max` on 13 rows, `high` on the three Gemini rows.
 `szum-text-deep` requests that highest level; `refine`, `fill` and `consult`
-request `szum-llm-reasoning-default` (`max` by default) and the text/comment
-commands request none. Reasoning materially improves protocol compliance and
-materially increases cost per request: a `sol-6.2` fill at `max` measured
-roughly 0.7–1.0 per call. Anthropic rows receive adaptive `thinking` plus
-`output_config.effort`; OpenAI rows receive `reasoning_effort`. A model with
-no levels (the two DeepSeek rows) receives no reasoning for an instrument
-request, with one message, and `szum-text-deep` rejects it. Because the three
-Gemini rows top out at `high`, the default `max` is refused there; set
-`szum-llm-reasoning-default` to `high` for those rows.
+prompt for one of the model's levels, starting at `szum-llm-reasoning-default`
+(`max` by default), and the text/comment commands request none. Reasoning
+materially improves protocol compliance and materially increases cost per
+request: a `sol-6.2` fill at `max` measured roughly 0.7–1.0 per call.
+Anthropic rows receive adaptive `thinking` plus `output_config.effort`; OpenAI
+rows receive `reasoning_effort`. A model with no levels (the two DeepSeek
+rows) is never prompted and sends no reasoning; `szum-text-deep` rejects it.
+Because the three Gemini rows top out at `high`, their prompt starts at
+`high` when the default `max` is not advertised.
 
 The deadline is `szum-llm-timeout` plus `szum-llm-timeout-per-ktoken` per 1000
 tokens of estimated input plus granted budget, capped by
@@ -201,8 +201,8 @@ resolve the target before prompting and re-render the draft before sending.
 Without a prefix the target is the pin at point in the draft or a source
 buffer, else one chosen with completion; `C-u` names every goal, `C-u C-u`
 selects several. Every explicitly named fill goal must have a hole; `C-u`
-skips goals without one. All three then select the model and request
-`szum-llm-reasoning-default`.
+skips goals without one. All three then select the model and prompt for its
+reasoning level.
 
 ## Draft and reply protocol
 
@@ -318,7 +318,7 @@ extension; other text commands do not detect a language.
 | --- | --- | --- |
 | `szum-llm-models` | 18 entries | Model registry |
 | `szum-llm-model-default` | `nil` | Pinned default; nil uses the most recent model |
-| `szum-llm-reasoning-default` | `"max"` | Reasoning level for refine, fill and consult; nil requests none, an unsupported level refuses the request, a model without levels gets none after one message |
+| `szum-llm-reasoning-default` | `"max"` | Initial level in the refine/fill/consult reasoning prompt; a model that advertises none is never prompted |
 | `szum-llm-credentials-file` | `~/.dsh/.credentials.yaml` | Secret store |
 | `szum-llm-timeout` | `60` | Floor for the computed deadline, in seconds |
 | `szum-llm-timeout-per-ktoken` | `20` | Seconds per 1000 estimated tokens |

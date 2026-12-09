@@ -361,10 +361,11 @@ STOP nil means the response reports no stop reason."
                  "high")))
 
 (ert-deftest szum-llm-test-select-reasoning ()
-  ;; The configured default is chosen when advertised, refused when not, and
-  ;; replaced by nil with one message when the model has no levels.
-  (let ((szum-llm-reasoning-default "max")
-        (szum-llm--no-levels-message-shown nil))
+  ;; Without prompting the configured default is returned, refused when not
+  ;; advertised, and nil when the model has no levels.  With prompting the
+  ;; advertised levels are offered and the initial value is the default when
+  ;; advertised, else the highest.
+  (let ((szum-llm-reasoning-default "max"))
     (should (equal (szum-llm-select-reasoning (szum-llm-model-spec "opus-5.5"))
                    "max"))
     (setq szum-llm-reasoning-default "high")
@@ -381,16 +382,23 @@ STOP nil means the response reports no stop reason."
       (should message)
       (should (string-match-p "high" message)))
     (setq szum-llm-reasoning-default "max")
-    (let (messages)
-      (cl-letf (((symbol-function 'message)
-                 (lambda (format-string &rest arguments)
-                   (push (apply #'format format-string arguments) messages))))
-        (should-not (szum-llm-select-reasoning
-                     (szum-llm-model-spec "deepseek-v4-pro")))
-        (should-not (szum-llm-select-reasoning
-                     (szum-llm-model-spec "deepseek-v4-pro")))
-        (should (= 1 (length messages)))
-        (should (string-match-p "no reasoning levels" (car messages)))))))
+    (dolist (case '(("sol-6.2" . "max") ("gemini-4-carbon" . "high")))
+      (let* ((spec (szum-llm-model-spec (car case)))
+             (seen nil))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt collection &optional _predicate _require
+                                    _initial _hist def &rest _)
+                     (setq seen (list prompt collection def))
+                     def)))
+          (should (equal (szum-llm-select-reasoning spec t) (cdr case))))
+        (should (equal (nth 1 seen) (szum-llm-reasoning-levels spec)))
+        (should (equal (nth 2 seen) (cdr case))))
+      (let ((called nil))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) (setq called t) "max")))
+          (should-not (szum-llm-select-reasoning
+                       (szum-llm-model-spec "deepseek-v4-pro") t))
+          (should-not called))))))
 
 (ert-deftest szum-llm-test-with-max-reasoning ()
   (let* ((original (szum-llm-model-spec "opus-5.5"))
