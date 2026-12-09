@@ -6,7 +6,6 @@ These rules apply to all repository changes. Exceptions require explicit user ap
 
 - Implement only the requested change. Avoid unrelated edits and style churn.
 - Support GNU Emacs 27.1. Use only APIs available in that release. Do not use `string-replace`, `string-search`, `length=`, `ensure-list`, `file-name-concat`, `pos-bol`, `plistp`, or `replace-region-contents`.
-- Add no dependencies. The bundled libraries `seq`, `subr-x`, `json`, and `cl-lib` are available; require the libraries you use. `curl` is the only external program allowed at runtime.
 
 ## Implementation
 
