@@ -2,16 +2,14 @@
 
 ;;; Commentary:
 
-;; Regression tests for two defects fixed in the reply protocol of
-;; `szum-patch'.  A final empty context line is written as one space in a hunk
-;; body, and trimming it away shortens the matched pattern; and a begin hunk
-;; on a fragment that starts mid-line must insert on its own line instead of
-;; gluing its text onto the line before the fragment.
+;; Regression tests for the delta applier of `szum-patch'.  One table drives
+;; one success per verb, the range and conflict refusals, the reply checks, the
+;; gutter false positive and a two-edit batch.
 ;;
-;; Each test builds a real pinboard in a temporary workspace, renders it with
-;; `szum-draft-build', applies a reply with `szum-patch-apply-reply' and checks
-;; the resulting buffer text.  No HTTP transport is involved, so the suite
-;; runs offline.
+;; Each case builds live pins in a temporary file, renders them with
+;; `szum-draft-build', applies a reply with `szum-patch-apply-reply', and
+;; checks the resulting buffer text.  No HTTP transport is involved, so the
+;; suite runs offline.
 
 ;;; Code:
 
@@ -26,240 +24,131 @@
     (buffer-substring-no-properties (point-min) (point-max))))
 
 (defun szum-patch-tests--cleanup (workspace buffers)
-  "Kill BUFFERS, forget the pinboard cache and delete WORKSPACE."
+  "Kill BUFFERS, reset the pins and delete WORKSPACE."
   (dolist (buffer buffers)
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (set-buffer-modified-p nil))
       (kill-buffer buffer)))
-  (szum-pinboard-clear-cache)
+  (szum-pinboard--reset)
   (ignore-errors (delete-directory workspace t)))
 
-(defun szum-patch-tests--with-fixture (content position text function)
-  "Call FUNCTION with BUFFER, BOARD, RENDER and PIN for a goal pin over CONTENT.
-
-The pin covers TEXT at POSITION in CONTENT, or the whole CONTENT from position
-1 when POSITION and TEXT are nil.  The file lives in a fresh temporary
-workspace; its pinboard file, the visited buffer and the workspace are removed
-afterwards."
+(defun szum-patch-tests--run-delta (content pins reply targets)
+  "Apply delta REPLY to a temporary file holding CONTENT.
+PINS is a list of (KIND BEG END); nil BEG and END pin the whole file.  Return
+(ERROR . BUFFER-TEXT), ERROR being the error string or nil."
   (let* ((workspace (file-name-as-directory
                      (make-temp-file "szum-patch-tests-" t)))
-         (file (expand-file-name "fragment.txt" workspace))
-         (buffer nil))
+         (file (expand-file-name "delta.txt" workspace))
+         (buffer nil)
+         (result nil))
     (unwind-protect
         (progn
           (with-temp-file file
             (insert content))
           (setq buffer (find-file-noselect file))
-          (let* ((board (with-current-buffer buffer
-                          (szum-pinboard-current)))
-                 (begin (with-current-buffer buffer
-                          (or position (point-min))))
-                 (end (with-current-buffer buffer
-                        (if text
-                            (+ begin (length text))
-                          (point-max)))))
-            (with-current-buffer buffer
-              (szum-pinboard-add board 'goal (buffer-file-name) begin end))
-            (funcall function buffer board (szum-draft-build board)
-                     (car (last (szum-pinboard-pins board))))))
+          (with-current-buffer buffer
+            (dolist (spec pins)
+              (szum-pinboard-add (nth 0 spec)
+                                 (or (nth 1 spec) (point-min))
+                                 (or (nth 2 spec) (point-max))))
+            (let ((render (szum-draft-build)))
+              (setq result
+                    (condition-case err
+                        (progn
+                          (szum-patch-apply-reply reply render targets)
+                          (cons nil (buffer-substring-no-properties
+                                     (point-min) (point-max))))
+                      (error
+                       (cons (error-message-string err)
+                             (buffer-substring-no-properties
+                              (point-min) (point-max))))))))
+          result)
       (szum-patch-tests--cleanup workspace (list buffer)))))
 
-;;; Tests
+(defconst szum-patch-tests--delta-cases
+  '((replace-single
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 replace 2\nTWO\n@@ szum end\n" (1) nil
+     "1\nTWO\n3\n4\n")
+    (insert-before
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 insert 0\nZERO\n@@ szum end\n" (1) nil
+     "ZERO\n1\n2\n3\n4\n")
+    (insert-after
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 insert 2\nMID\n@@ szum end\n" (1) nil
+     "1\n2\nMID\n3\n4\n")
+    (insert-append
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 insert 4\nFIVE\n@@ szum end\n" (1) nil
+     "1\n2\n3\n4\nFIVE\n")
+    (delete-range
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 delete 2-3\n@@ szum end\n" (1) nil
+     "1\n4\n")
+    (range-bounds
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 replace 3-5\nX\n@@ szum end\n" (1)
+     "addresses line 3-5 of pin 1 (goal).*has 4 lines"
+     "1\n2\n3\n4\n")
+    (overlap
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 replace 2-3\nX\nY\n@@ szum 1 delete 3\n@@ szum end\n" (1)
+     "overlaps the edit at reply line 1 for pin 1"
+     "1\n2\n3\n4\n")
+    (context-pin
+     "CONTEXT\nGOAL\n" ((context 1 8) (goal 9 13))
+     "@@ szum 1 replace 1\nX\n@@ szum end\n" (2)
+     "edits pin 1 (context), which is context and read-only"
+     "CONTEXT\nGOAL\n")
+    (missing-end
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 replace 2\nX\n" (1)
+     "does not end with the line"
+     "1\n2\n3\n4\n")
+    (gutter-echo
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 replace 2-3\n2|X\n3|Y\n@@ szum end\n" (1)
+     "repeats the draft.s line numbers"
+     "1\n2\n3\n4\n")
+    (table-false-positive
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 replace 2-3\n| a | b |\n| c | d |\n@@ szum end\n" (1) nil
+     "1\n| a | b |\n| c | d |\n4\n")
+    (batch-longer-earlier
+     "1\n2\n3\n4\n5\n" ((goal nil nil))
+     "@@ szum 1 replace 2-3\ntwo-a\ntwo-b\ntwo-c\n@@ szum 1 replace 4\nfour\n@@ szum end\n" (1) nil
+     "1\ntwo-a\ntwo-b\ntwo-c\nfour\n5\n")
+    (replace-last-no-terminator
+     "1\n2\n3" ((goal nil nil))
+     "@@ szum 1 replace 3\nTHREE\n@@ szum end\n" (1) nil
+     "1\n2\nTHREE")
+    (delete-last
+     "1\n2\n3\n" ((goal nil nil))
+     "@@ szum 1 delete 3\n@@ szum end\n" (1) nil
+     "1\n2\n")))
 
-(ert-deftest szum-patch-tests-final-empty-context-line ()
-  "A reply's final empty context line is part of the hunk, not trimmed away.
-
-The fragment offers two runs that start with `a', so the reply without its
-final one-space body line is ambiguous and must be refused without edits.  With
-that line the pattern is unique and applies to the second run."
-  (szum-patch-tests--with-fixture
-   "a\nb\na\n\n" nil nil
-   (lambda (buffer _board render pin)
-     (let ((id (plist-get pin :id)))
-       (should-error
-        (szum-patch-apply-reply
-         (format "@@ szum hunk %d\n a\n+extra\n" id) render)
-        :type 'error)
-       (should (equal (szum-patch-tests--text buffer) "a\nb\na\n\n"))
-       (szum-patch-apply-reply
-        (format "@@ szum hunk %d\n a\n+extra\n \n" id) render)
-       (should (equal (szum-patch-tests--text buffer)
-                      "a\nb\na\nextra\n\n"))))))
-
-(ert-deftest szum-patch-tests-begin-hunk-on-mid-line-pin ()
-  "A begin hunk inserts on its own line even when its fragment starts mid-line.
-
-The text before the fragment keeps its own line, and a fragment that already
-starts at the beginning of a line gains no blank line before the inserted
-text."
-  (szum-patch-tests--with-fixture
-   "x = foo\n" 5 "foo"
-   (lambda (buffer _board render pin)
-     (szum-patch-apply-reply
-      (format "@@ szum hunk %d begin\n+zero\n" (plist-get pin :id)) render)
-     (should (equal (szum-patch-tests--text buffer) "x = \nzero\nfoo\n"))
-     (should (equal (split-string (szum-patch-tests--text buffer) "\n")
-                    '("x = " "zero" "foo" "")))))
-  (szum-patch-tests--with-fixture
-   "alpha\nbeta\n" nil nil
-   (lambda (buffer _board render pin)
-     (szum-patch-apply-reply
-      (format "@@ szum hunk %d begin\n+zero\n" (plist-get pin :id)) render)
-     (should (equal (szum-patch-tests--text buffer) "zero\nalpha\nbeta\n")))))
-
-(defun szum-patch-tests--with-pins (files function)
-  "Call FUNCTION with BUFFERS, BOARD, RENDER and PINS for a temporary workspace.
-
-FILES is a list of (NAME CONTENT REGIONS).  NAME is written with CONTENT in
-the workspace; each (BEG END) in REGIONS becomes a goal pin of that buffer,
-and nil REGIONS pins the whole file.  FUNCTION receives the visited buffers in
-FILES order, the pinboard, the render built from it and the pins in insertion
-order.  The buffers, the pinboard cache and the workspace are removed
-afterwards."
-  (let* ((workspace (file-name-as-directory
-                     (make-temp-file "szum-patch-tests-" t)))
-         (buffers nil)
-         (board nil))
-    (unwind-protect
-        (progn
-          (dolist (spec files)
-            (let* ((file (expand-file-name (nth 0 spec) workspace))
-                   (regions (nth 2 spec)))
-              (with-temp-file file
-                (insert (nth 1 spec)))
-              (let ((buffer (find-file-noselect file)))
-                (push buffer buffers)
-                (with-current-buffer buffer
-                  (setq board (or board (szum-pinboard-current)))
-                  (dolist (region (or regions
-                                      (list (list (point-min) (point-max)))))
-                    (szum-pinboard-add board 'goal (buffer-file-name)
-                                       (nth 0 region) (nth 1 region)))))))
-          (setq buffers (nreverse buffers))
-          (funcall function buffers board (szum-draft-build board)
-                   (szum-pinboard-pins board)))
-      (szum-patch-tests--cleanup workspace buffers))))
-
-(ert-deftest szum-patch-tests-target-set-restricts-goals ()
-  "A reply may edit only the goals the request names.
-
-With two goal pins and TARGETS naming one, a reply that edits both goals is a
-protocol violation and refuses the whole reply, leaving both buffers unchanged;
-a reply that edits only the named goal applies."
-  (szum-patch-tests--with-pins
-   '(("first.txt" "alpha\n" nil)
-     ("second.txt" "beta\n" nil))
-   (lambda (buffers _board render pins)
-     (let* ((first (nth 0 buffers))
-            (second (nth 1 buffers))
-            (first-id (plist-get (nth 0 pins) :id))
-            (second-id (plist-get (nth 1 pins) :id)))
-       (should-error
-        (szum-patch-apply-reply
-         (format (concat "@@ szum hunk %d\n-alpha\n+ALPHA\n"
-                         "@@ szum hunk %d\n-beta\n+BETA\n")
-                 first-id second-id)
-         render (list first-id))
-        :type 'error)
-       (should (equal (szum-patch-tests--text first) "alpha\n"))
-       (should (equal (szum-patch-tests--text second) "beta\n"))
-       (should-not (buffer-modified-p first))
-       (should-not (buffer-modified-p second))
-       (szum-patch-apply-reply
-        (format "@@ szum hunk %d\n-alpha\n+ALPHA\n" first-id)
-        render (list first-id))
-       (should (equal (szum-patch-tests--text first) "ALPHA\n"))
-       (should (equal (szum-patch-tests--text second) "beta\n"))))))
-
-(ert-deftest szum-patch-tests-adjacent-pin-insertions-refused ()
-  "Equal-position insertions from two goals refuse the whole reply.
-
-An end hunk on a goal ends exactly where the next goal begins, so a begin hunk
-on that next goal inserts at the same position.  The order of the two
-insertions would depend on hunk numbers and one goal's re-read span would
-absorb the other goal's text, so the reply is refused before any edit."
-  (szum-patch-tests--with-pins
-   '(("adjacent.txt" "alpha\nbeta\n" ((1 7) (7 12))))
-   (lambda (buffers _board render pins)
-     (let ((buffer (car buffers))
-           (first-id (plist-get (nth 0 pins) :id))
-           (second-id (plist-get (nth 1 pins) :id)))
-       (should-error
-        (szum-patch-apply-reply
-         (format (concat "@@ szum hunk %d end\n+tail\n"
-                         "@@ szum hunk %d begin\n+head\n")
-                 first-id second-id)
-         render)
-        :type 'error)
-       (should (equal (szum-patch-tests--text buffer) "alpha\nbeta\n"))
-       (should-not (buffer-modified-p buffer))))))
-
-(ert-deftest szum-patch-tests-trailing-space-pin-resolved ()
-  "A goal stored with a trailing space the buffer no longer has still applies.
-
-The trailing whitespace is not code, so the applier adopts the buffer's span
-and text at the remembered position, and the pin's :text is refreshed to what
-the buffer holds."
-  (szum-patch-tests--with-fixture
-   "alpha\nbeta \n" 1 "alpha\nbeta "
-   (lambda (buffer board render pin)
-     ;; The user saved the line without its trailing space after pinning.
-     (with-current-buffer buffer
-       (goto-char 11)
-       (delete-char 1))
-     (szum-patch-apply-reply
-      (format "@@ szum hunk %d\n-beta\n+gamma\n" (plist-get pin :id)) render)
-     (should (equal (szum-patch-tests--text buffer) "alpha\ngamma\n"))
-     (let ((saved (szum-pinboard-find board (plist-get pin :id))))
-       (should (equal (plist-get saved :pos) 1))
-       (should (equal (plist-get saved :text) "alpha\ngamma"))))))
-
-(ert-deftest szum-patch-tests-drifted-pin-reanchored ()
-  "A goal whose text moved down because a line was inserted above still applies.
-
-The resolver finds the text again near the remembered position, the hunks are
-matched against the buffer's span, and the pin is refreshed to its new :pos
-and text."
-  (szum-patch-tests--with-fixture
-   "alpha\nbeta\n" nil nil
-   (lambda (buffer board render pin)
-     (with-current-buffer buffer
-       (goto-char (point-min))
-       (insert "prefix line\n"))
-     (szum-patch-apply-reply
-      (format "@@ szum hunk %d\n-beta\n+gamma\n" (plist-get pin :id)) render)
-     (should (equal (szum-patch-tests--text buffer)
-                    "prefix line\nalpha\ngamma\n"))
-     (let ((saved (szum-pinboard-find board (plist-get pin :id))))
-       (should (equal (plist-get saved :pos) 13))
-       (should (equal (plist-get saved :text) "alpha\ngamma\n"))))))
-
-(ert-deftest szum-patch-tests-changed-goal-body-still-stale ()
-  "A goal whose body really changed is refused as stale, not re-anchored.
-
-The pinned hole marker is gone and the difference is not trailing whitespace,
-so the reply is refused: the buffer keeps the user's text and the pin keeps its
-remembered position and text."
-  (szum-patch-tests--with-fixture
-   "f = szum-hole\n" nil nil
-   (lambda (buffer board render pin)
-     (with-current-buffer buffer
-       (goto-char (point-min))
-       (search-forward "szum-hole")
-       (replace-match "undefined")
-       (set-buffer-modified-p nil))
-     (should-error
-      (szum-patch-apply-reply
-       (format "@@ szum hunk %d\n-f = szum-hole\n+f = 0\n"
-               (plist-get pin :id))
-       render)
-      :type 'error)
-     (should (equal (szum-patch-tests--text buffer) "f = undefined\n"))
-     (should-not (buffer-modified-p buffer))
-     (let ((saved (szum-pinboard-find board (plist-get pin :id))))
-       (should (equal (plist-get saved :pos) 1))
-       (should (equal (plist-get saved :text) "f = szum-hole\n"))))))
+(ert-deftest szum-patch-tests-delta-applier-table ()
+  "The delta applier: one success per verb, bounds, conflicts, parse, batch."
+  (dolist (case szum-patch-tests--delta-cases)
+    (let* ((name (nth 0 case))
+           (content (nth 1 case))
+           (pins (nth 2 case))
+           (reply (nth 3 case))
+           (targets (nth 4 case))
+           (error-regexp (nth 5 case))
+           (expected (nth 6 case))
+           (result (szum-patch-tests--run-delta content pins reply targets))
+           (error (car result))
+           (text (cdr result)))
+      (if error-regexp
+          (progn
+            (should (stringp error))
+            (should (string-match-p error-regexp (or error "")))
+            (should (equal text content)))
+        (should-not error)
+        (should (equal text expected))))))
 
 (provide 'szum-patch-tests)
 ;;; szum-patch-tests.el ends here

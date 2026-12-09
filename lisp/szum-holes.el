@@ -26,6 +26,8 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+
 (defgroup szum-holes nil
   "Locate code holes to fill with a large language model."
   :group 'tools
@@ -182,6 +184,12 @@ duplicate matches are removed, so a token declared twice yields one hole."
                (if (= a-begin b-begin)
                    (< (plist-get a :end) (plist-get b :end))
                  (< a-begin b-begin))))))))
+
+(defun szum-hole-lines (text tokens)
+  "Return the 1-based line numbers of TEXT that hold a hole, sorted, distinct."
+  (let (lines)
+    (dolist (hole (szum-hole-scan text tokens) (sort (delete-dups lines) #'<))
+      (push (1+ (cl-count ?\n text :end (plist-get hole :begin))) lines))))
 
 (provide 'szum-holes)
 ;;; szum-holes.el ends here

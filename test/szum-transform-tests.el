@@ -728,5 +728,46 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
     (should (string-match-p "my-command" last-message))
     (should (string-match-p "test reason" last-message))))
 
+;;; Overlay spans
+
+(ert-deftest szum-transform-test-spans-rewrap-replacement ()
+  "An overlay with nil front-advance and t rear-advance follows its apply.
+The sequence is the one `szum-transform-replace-spans' uses: delete the
+span, return to its start, insert the replacement.  A second edit in the
+same original coordinate space must still apply.  The same overlay with
+both flags nil collapses, which is why the flags are load-bearing."
+  (with-temp-buffer
+    (insert "alpha\nbeta\ngamma\n")
+    (let ((overlay (make-overlay 1 (point-max) nil nil t)))
+      (szum-transform-replace-spans
+       (current-buffer)
+       (list (list (overlay-start overlay) (overlay-end overlay)
+                   "ONE\nTWO\nTHREE\n")))
+      (should (equal (buffer-substring-no-properties
+                      (overlay-start overlay) (overlay-end overlay))
+                     "ONE\nTWO\nTHREE\n"))
+      (should (= (overlay-start overlay) 1))
+      (should (= (overlay-end overlay) 15))
+      ;; A second edit in the same coordinate space still applies.
+      (szum-transform-replace-spans
+       (current-buffer)
+       (list (list 5 8 "SECOND")))
+      (should (equal (buffer-substring-no-properties
+                      (overlay-start overlay) (overlay-end overlay))
+                     "ONE\nSECOND\nTHREE\n"))
+      (should (= (overlay-start overlay) 1))
+      (should (= (overlay-end overlay) 18))))
+  (with-temp-buffer
+    (insert "alpha\nbeta\n")
+    (let ((overlay (make-overlay 1 (point-max) nil nil nil)))
+      (szum-transform-replace-spans
+       (current-buffer)
+       (list (list (overlay-start overlay) (overlay-end overlay)
+                   "REPLACED\n")))
+      (should (= (overlay-start overlay) (overlay-end overlay)))
+      (should (equal (buffer-substring-no-properties
+                      (overlay-start overlay) (overlay-end overlay))
+                     "")))))
+
 (provide 'szum-transform-tests)
 ;;; szum-transform-tests.el ends here

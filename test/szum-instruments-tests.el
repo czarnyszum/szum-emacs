@@ -7,7 +7,7 @@
 ;; transport stub, the response bodies, the message capture and the cleanup
 ;; helpers.
 ;;
-;; They cover the deterministic render order, pin re-anchoring and staleness,
+;; They cover the deterministic render order, live pin text and position,
 ;; the refusal of a reply that touches a read-only fragment, applying an edit
 ;; to the buffer but not the file on disk, hole detection, the in-flight send
 ;; guard, and the pre-flight hole check of a fill request.
@@ -50,8 +50,7 @@
 (defun szum-instruments-tests--add-pin (kind line)
   "Add a KIND pin for LINE of the current buffer and return the pin."
   (let ((bounds (szum-instruments-tests--line-bounds line)))
-    (szum-pinboard-add (szum-pinboard-current) kind (buffer-file-name)
-                       (car bounds) (cdr bounds))))
+    (szum-pinboard-add kind (car bounds) (cdr bounds))))
 
 (defun szum-instruments-tests--cleanup (workspace)
   "Remove the buffers and files a test created in WORKSPACE."
@@ -67,22 +66,20 @@
         (with-current-buffer buffer
           (set-buffer-modified-p nil))
         (kill-buffer buffer))))
-  (szum-pinboard-clear-cache)
+  (szum-pinboard--reset)
   (when (file-directory-p workspace)
     (delete-directory workspace t)))
 
 (defmacro szum-instruments-tests--with-workspace (files &rest body)
-  "Run BODY in a temporary workspace holding FILES.
-FILES is a list of (NAME . CONTENT) pairs.  The workspace contains a .git
-marker, so a file created there resolves to it as its pinboard workspace."
+  "Run BODY in a temporary directory holding FILES.
+FILES is a list of (NAME . CONTENT) pairs.  No workspace marker is needed:
+pins are session-only and not keyed by directory."
   (declare (indent 1))
   `(let ((szum-instruments-tests--workspace
           (file-name-as-directory
            (make-temp-file "szum-instruments-test-" t))))
      (unwind-protect
          (progn
-           (make-directory
-            (expand-file-name ".git" szum-instruments-tests--workspace) t)
            (dolist (file ,files)
              (with-temp-file
                  (expand-file-name (car file) szum-instruments-tests--workspace)
@@ -116,27 +113,10 @@ send returns first and the reply is applied afterwards."
                          (decode-coding-string body 'utf-8)))))
     (push on-success szum-instruments-tests--callbacks)))
 
-(defun szum-instruments-tests--foreign-goal-buffer ()
-  "Create a second workspace whose goal pin has the same id, 1.
-
-Return (BUFFER . DIRECTORY); the caller must kill BUFFER and delete DIRECTORY.
-The pinned text differs from the main fixture, so a request resolved against
-the wrong workspace is visible instead of being silently accepted."
-  (let* ((directory (file-name-as-directory
-                     (make-temp-file "szum-instruments-foreign-" t)))
-         (file (expand-file-name szum-instruments-tests--file-name directory)))
-    (make-directory (expand-file-name ".git" directory) t)
-    (with-temp-file file
-      (insert "OTHER goal body\nOTHER context\n"))
-    (let ((buffer (find-file-noselect file)))
-      (with-current-buffer buffer
-        (szum-instruments-tests--add-pin 'goal 1))
-      (cons buffer directory))))
-
-(defun szum-instruments-tests--render-text (board)
-  "Return the draft text rendered from BOARD without showing a buffer."
+(defun szum-instruments-tests--render-text ()
+  "Return the draft text rendered from the live pins."
   (with-temp-buffer
-    (szum-draft-install (szum-draft-build board))
+    (szum-draft-install (szum-draft-build))
     (buffer-string)))
 
 (defun szum-instruments-tests--has-face-p (position face)
@@ -169,88 +149,84 @@ the wrong workspace is visible instead of being silently accepted."
 ;;; Rendering
 
 (ert-deftest szum-instruments-test-render-order-deterministic ()
-  ;; Persistent pins come first, then context pins, then goals; each group in
-  ;; insertion order.  Two builds of the same pinboard are byte-identical.
+  ;; Context pins come first, then goals; each group in id order.  Two builds
+  ;; of the same pinboard are byte-identical.
   (szum-instruments-tests--with-workspace
       '(("main.el" .
-         "AAA persistent\nBBB context one\nCCC context two\nDDD goal one\nEEE goal two\nFFF late\nGGG region goal\nHHH region context\nIII region persistent\n(defun sample ()\n  nil)\n"))
+         "AAA context one\nBBB context two\nCCC goal one\nDDD goal two\nEEE late\nFFF region goal\nGGG region context\n(defun sample ()\n  nil)\n"))
     (let ((buffer (szum-instruments-tests--open)))
       (unwind-protect
           (with-current-buffer buffer
-            (let ((board (szum-pinboard-current)))
-              (szum-instruments-tests--add-pin 'persistent 1)
-              (szum-instruments-tests--add-pin 'context 3)
-              (szum-instruments-tests--add-pin 'context 2)
-              (szum-instruments-tests--add-pin 'goal 5)
-              (szum-instruments-tests--add-pin 'goal 4)
-              (let ((first (szum-instruments-tests--render-text board))
-                    (second (szum-instruments-tests--render-text board)))
-                (should (equal first second))
-                (let ((last -1))
-                  (dolist (fragment '("AAA persistent" "CCC context two"
-                                      "BBB context one" "EEE goal two"
-                                      "DDD goal one"))
-                    (let ((position (string-match (regexp-quote fragment)
-                                                  first)))
-                      (should position)
-                      (should (> position last))
-                      (setq last position))))
-                (should (string-match-p "@@ szum fragment 1 persistent"
-                                        first))
-                (should (string-match-p "@@ szum fragment 4 goal" first)))
-              ;; A pin change re-renders the draft buffer that already exists,
-              ;; and the rebuild moves its tick, so an in-flight reply becomes
-              ;; stale instead of applying to the changed board.
-              (szum-draft-show board)
-              (let ((draft (szum-instruments-tests--draft)))
-                (should draft)
-                (let ((tick (with-current-buffer draft
-                              (buffer-chars-modified-tick))))
+            (szum-instruments-tests--add-pin 'context 2)
+            (szum-instruments-tests--add-pin 'context 1)
+            (szum-instruments-tests--add-pin 'goal 4)
+            (szum-instruments-tests--add-pin 'goal 3)
+            (let ((first (szum-instruments-tests--render-text))
+                  (second (szum-instruments-tests--render-text)))
+              (should (equal first second))
+              (let ((last -1))
+                (dolist (fragment '("BBB context two" "AAA context one"
+                                    "DDD goal two" "CCC goal one"))
+                  (let ((position (string-match (regexp-quote fragment)
+                                                first)))
+                    (should position)
+                    (should (> position last))
+                    (setq last position))))
+              (should (string-match-p "@@ szum pin 1 context"
+                                      first))
+              (should (string-match-p "@@ szum pin 3 goal" first)))
+            ;; A pin change re-renders the draft buffer that already exists,
+            ;; and the rebuild moves its tick, so an in-flight reply becomes
+            ;; stale instead of applying to the changed pinboard.
+            (szum-draft-show)
+            (let ((draft (szum-instruments-tests--draft)))
+              (should draft)
+              (let ((tick (with-current-buffer draft
+                            (buffer-chars-modified-tick))))
+                (szum-test-activate-region
+                 (car (szum-instruments-tests--line-bounds 5))
+                 (cdr (szum-instruments-tests--line-bounds 5)))
+                (call-interactively #'szum-goal)
+                (with-current-buffer draft
+                  (should (string-match-p "@@ szum pin 5 goal"
+                                          (buffer-string)))
+                  (should (string-match-p "EEE late" (buffer-string)))
+                  (should-not (= tick
+                                 (buffer-chars-modified-tick)))))
+              ;; Region-taking pin commands consume the region and clear its
+              ;; highlight; a defun taken at point has none to clear.
+              (dolist (case '((szum-goal goal 6 "FFF region goal")
+                              (szum-pin context 7 "GGG region context")))
+                (let ((command (nth 0 case))
+                      (kind (nth 1 case))
+                      (line (nth 2 case))
+                      (text (nth 3 case)))
                   (szum-test-activate-region
-                   (car (szum-instruments-tests--line-bounds 6))
-                   (cdr (szum-instruments-tests--line-bounds 6)))
-                  (call-interactively #'szum-insert-goal)
+                   (car (szum-instruments-tests--line-bounds line))
+                   (cdr (szum-instruments-tests--line-bounds line)))
+                  (should (use-region-p))
+                  (call-interactively command)
+                  (should-not mark-active)
+                  (should (cl-find-if
+                           (lambda (pin) (eq (szum-pin-kind pin) kind))
+                           (szum-pinboard-pins)))
                   (with-current-buffer draft
-                    (should (string-match-p "@@ szum fragment 6 goal"
-                                            (buffer-string)))
-                    (should (string-match-p "FFF late" (buffer-string)))
-                    (should-not (= tick
-                                   (buffer-chars-modified-tick)))))
-                ;; Region-taking pin commands consume the region and clear its
-                ;; highlight; a defun taken at point has none to clear.
-                (dolist (case '((szum-insert-goal goal 7 "GGG region goal")
-                                (szum-pin-region context 8 "HHH region context")
-                                (szum-pin-context persistent 9 "III region persistent")))
-                  (let ((command (nth 0 case))
-                        (kind (nth 1 case))
-                        (line (nth 2 case))
-                        (text (nth 3 case)))
-                    (szum-test-activate-region
-                     (car (szum-instruments-tests--line-bounds line))
-                     (cdr (szum-instruments-tests--line-bounds line)))
-                    (should (use-region-p))
-                    (call-interactively command)
-                    (should-not mark-active)
-                    (should (cl-find-if
-                             (lambda (pin) (eq (plist-get pin :kind) kind))
-                             (szum-pinboard-pins (szum-pinboard-current))))
-                    (with-current-buffer draft
-                      (should (string-match-p (regexp-quote text)
-                                              (buffer-string))))))
-                ;; A defun at point is captured without an active region.
-                (goto-char (point-min))
-                (search-forward "(defun sample")
-                (forward-line 1)
-                (search-forward "nil")
-                (deactivate-mark)
-                (should-not mark-active)
-                (call-interactively #'szum-insert-goal)
-                (should-not mark-active)
-                (should (cl-find-if
-                         (lambda (pin)
-                           (string-match-p "defun sample"
-                                           (plist-get pin :text)))
-                         (szum-pinboard-pins (szum-pinboard-current)))))))
+                    (should (string-match-p (regexp-quote text)
+                                            (buffer-string))))))
+              ;; A defun at point is captured without an active region.
+              (goto-char (point-min))
+              (search-forward "(defun sample")
+              (forward-line 1)
+              (search-forward "nil")
+              (deactivate-mark)
+              (should-not mark-active)
+              (call-interactively #'szum-goal)
+              (should-not mark-active)
+              (should (cl-find-if
+                       (lambda (pin)
+                         (string-match-p "defun sample"
+                                         (szum-pin-text pin)))
+                       (szum-pinboard-pins)))))
         (set-buffer-modified-p nil)))))
 
 ;;; Draft faces
@@ -267,8 +243,7 @@ the wrong workspace is visible instead of being silently accepted."
           (with-current-buffer buffer
             (szum-instruments-tests--add-pin 'context 1)
             (szum-instruments-tests--add-pin 'goal 2)
-            (let* ((board (szum-pinboard-current))
-                   (render (szum-draft-build board))
+            (let* ((render (szum-draft-build))
                    (fragments (szum-draft-render-fragments render))
                    (context (cl-find-if (lambda (fragment)
                                           (eq (plist-get fragment :kind) 'context))
@@ -307,79 +282,36 @@ the wrong workspace is visible instead of being silently accepted."
                   (should (= tick (buffer-chars-modified-tick)))))))
         (set-buffer-modified-p nil)))))
 
-;;; Re-anchoring and staleness
+;;; Live text
 
-(ert-deftest szum-instruments-test-reanchor-and-stale ()
-  ;; A pin follows its text when the file shifts, and is reported stale but
-  ;; kept when the text disappears.
-  (szum-instruments-tests--with-workspace
-      '(("main.el" . "header\nTARGET text\nfooter\n"))
-    (let ((buffer (szum-instruments-tests--open)))
-      (unwind-protect
-          (with-current-buffer buffer
-            (let* ((board (szum-pinboard-current))
-                   (pin (szum-instruments-tests--add-pin 'goal 2))
-                   (start (plist-get pin :pos)))
-              (should (equal (plist-get pin :text) "TARGET text"))
-              ;; Shift the text down by inserting above it.
-              (goto-char (point-min))
-              (insert "0123456789\n")
-              (let ((moved (szum-pin-resolve pin)))
-                (should (= (plist-get moved :pos) (+ start 11)))
-                (should-not (plist-get moved :stale)))
-              ;; Remove the pinned text: stale, not dropped.
-              (goto-char (point-min))
-              (let ((end (search-forward "TARGET text")))
-                (delete-region (- end 11) end))
-              (let ((missing (szum-pin-resolve pin)))
-                (should (eq (plist-get missing :stale) 'missing)))
-              (should (szum-pinboard-find board (plist-get pin :id)))))
-        (set-buffer-modified-p nil)))))
-
-(ert-deftest szum-instruments-test-send-resolves-shifted-pin ()
-  ;; A pin keeps the :pos it had when it was added and its in-memory :stale
-  ;; flag stays nil, so a send must re-resolve the board before rendering: a
-  ;; pin shifted by an inserted line is rendered and sent where its text now
-  ;; is instead of being refused as stale.
+(ert-deftest szum-instruments-test-send-renders-live-text ()
+  ;; The overlay moves with the text, so an insertion above the pin needs no
+  ;; re-resolution: the draft header and the request carry the live position
+  ;; and text.
   (szum-instruments-tests--with-workspace
       '(("main.el" . "first line\nDEFINE goal body\n"))
     (let ((buffer (szum-instruments-tests--open)))
       (unwind-protect
           (with-current-buffer buffer
-            (let* ((board (szum-pinboard-current))
-                   (goal (szum-instruments-tests--add-pin 'goal 2))
+            (let* ((goal (szum-instruments-tests--add-pin 'goal 2))
                    (opening "inserted line\n")
-                   (new-pos (+ (plist-get goal :pos) (length opening))))
+                   (original (szum-pin-start goal)))
               (goto-char (point-min))
               (insert opening)
+              (should (= (szum-pin-start goal) (+ original (length opening))))
+              (should (equal (szum-pin-text goal) "DEFINE goal body"))
               (szum-instruments-tests--with-transport
                (szum-instruments-tests--capturing-transport)
-               ;; No stale error: the shifted pin resolves before the send.
-               (szum-instruments-send 'refine (plist-get goal :id) "opus-5.5")
-               (let ((resolved (szum-pinboard-find board (plist-get goal :id))))
-                 (should (= (plist-get resolved :pos) new-pos))
-                 (should-not (plist-get resolved :stale)))
-               ;; The draft header shows the live position, and the rendered
-               ;; draft and the request carry the current pinned text.
+               ;; No stale check: the live pin is rendered at its new lines.
+               (szum-instruments-send 'refine (szum-pin-id goal) "opus-5.5")
                (with-current-buffer (szum-instruments-tests--draft)
-                 (should (string-match-p
-                          (format "main.el:%d-%d" new-pos new-pos)
-                          (buffer-string)))
+                 (should (string-match-p "main.el:3-3" (buffer-string)))
                  (should (string-match-p "DEFINE goal body"
                                          (buffer-string))))
                (should (string-match-p
                         "DEFINE goal body"
                         (szum-instruments-tests--user
                          (car (last szum-test-requests)))))
-               ;; The re-resolved position was saved with the board.
-               (let ((pinboard-file
-                      (expand-file-name ".szum/pinboard.eld"
-                                        szum-instruments-tests--workspace)))
-                 (should (file-exists-p pinboard-file))
-                 (with-temp-buffer
-                   (insert-file-contents pinboard-file)
-                   (should (string-match-p (format ":pos %d" new-pos)
-                                           (buffer-string)))))
                (with-current-buffer (szum-instruments-tests--draft)
                  (szum-transform-cancel)))))
         (set-buffer-modified-p nil)))))
@@ -387,8 +319,8 @@ the wrong workspace is visible instead of being silently accepted."
 ;;; Reply validation
 
 (ert-deftest szum-instruments-test-reply-refused-whole ()
-  ;; A reply whose second hunk edits a context pin is refused whole: the reply
-  ;; is shown and the buffer is byte-identical.
+  ;; A reply whose second block edits a context pin is refused whole: the
+  ;; reply is shown and the buffer is byte-identical.
   (szum-instruments-tests--with-workspace
       '(("main.el" . "DEFINE goal body\nCONTEXT read-only\n"))
     (let ((buffer (szum-instruments-tests--open)))
@@ -397,18 +329,18 @@ the wrong workspace is visible instead of being silently accepted."
             (let* ((goal (szum-instruments-tests--add-pin 'goal 1))
                    (context (szum-instruments-tests--add-pin 'context 2))
                    (reply (concat
-                           (format "@@ szum hunk %d\n" (plist-get goal :id))
-                           "-DEFINE goal body\n"
-                           "+DEFINE goal body refined\n"
-                           (format "@@ szum hunk %d\n" (plist-get context :id))
-                           "-CONTEXT read-only\n"
-                           "+CONTEXT changed\n")))
-              (should (equal (plist-get goal :stale) nil))
+                           (format "@@ szum %d replace 1\n"
+                                   (szum-pin-id goal))
+                           "DEFINE goal body refined\n"
+                           (format "@@ szum %d replace 1\n"
+                                   (szum-pin-id context))
+                           "CONTEXT changed\n"
+                           "@@ szum end\n")))
               (let ((before (buffer-string)))
                 (szum-instruments-tests--with-transport
                  (szum-test-transport 'anthropic (list reply))
                  (szum-test-with-messages
-                  (szum-instruments-send 'refine (plist-get goal :id)
+                  (szum-instruments-send 'refine (szum-pin-id goal)
                                          "opus-5.5")))
                 (should (= 1 szum-test-transport-count))
                 (should (equal (buffer-string) before))
@@ -416,9 +348,11 @@ the wrong workspace is visible instead of being silently accepted."
                                "DEFINE goal body\nCONTEXT read-only\n"))
                 (should (string-match-p "could not apply"
                                         (or szum-test-last-message "")))
+                (should (string-match-p "context and read-only"
+                                        (or szum-test-last-message "")))
                 (let ((result (szum-instruments-tests--result-text)))
                   (should result)
-                  (should (string-match-p "szum hunk" result)))
+                  (should (string-match-p "@@ szum 2 replace 1" result)))
                 (let ((draft (szum-instruments-tests--draft)))
                   (should draft)
                   (should-not (buffer-local-value 'szum-transform--pending
@@ -426,43 +360,30 @@ the wrong workspace is visible instead of being silently accepted."
         (set-buffer-modified-p nil)))))
 
 (ert-deftest szum-instruments-test-apply-edits-buffer-not-file ()
-  ;; A valid goal hunk changes the visited buffer and leaves the file alone;
-  ;; the buffer stays modified until the user saves or undoes.  The reply is
-  ;; delivered after `szum-instruments-send' has returned, as the real
-  ;; asynchronous transport does, and the resend goes through `szum-send'
-  ;; from another workspace's buffer, which must still resolve the draft.
+  ;; A valid goal edit block changes the visited buffer and leaves the file
+  ;; alone; the buffer stays modified until the user saves or undoes.  The
+  ;; reply is delivered after `szum-instruments-send' has returned, as the
+  ;; real asynchronous transport does.
   (szum-instruments-tests--with-workspace
       '(("main.el" . "DEFINE goal body\n"))
     (let ((buffer (szum-instruments-tests--open))
-          (file (szum-instruments-tests--file))
-          (foreign (szum-instruments-tests--foreign-goal-buffer)))
+          (file (szum-instruments-tests--file)))
       (unwind-protect
           (with-current-buffer buffer
             (let* ((goal (szum-instruments-tests--add-pin 'goal 1))
-                   (reply (concat
-                           (format "@@ szum hunk %d\n" (plist-get goal :id))
-                           "-DEFINE goal body\n"
-                           "+DEFINE goal body2\n")))
+                   (reply (format "@@ szum %d replace 1\nDEFINE goal body2\n@@ szum end\n"
+                                  (szum-pin-id goal))))
               (szum-instruments-tests--with-transport
                (szum-instruments-tests--capturing-transport)
-               ;; The first request only stores the request and the model in
-               ;; the draft; cancel it so it does not block the resend.
-               (szum-instruments-send 'refine (plist-get goal :id) "opus-5.5")
-               (let ((draft (szum-instruments-tests--draft)))
-                 (should draft)
-                 (with-current-buffer draft
-                   (szum-transform-cancel)))
-               ;; Resend from the other workspace, via szum-send.
-               (with-current-buffer (car foreign)
-                 (szum-send))
-               (should (= 2 szum-test-transport-count))
+               (szum-instruments-send 'refine (szum-pin-id goal) "opus-5.5")
+               (should (= 1 szum-test-transport-count))
                ;; The request names the chosen goal and carries its draft.
                (let ((request (car (last szum-test-requests))))
                  (should (equal (szum-instruments-tests--system request)
-                                szum-instruments-constitution))
-                 (should (string-match-p "@@ szum fragment 1 goal"
+                                szum-instruments-refine-constitution))
+                 (should (string-match-p "@@ szum pin 1 goal"
                                          (szum-instruments-tests--user request)))
-                 (should (string-match-p "Goal fragment: 1"
+                 (should (string-match-p "Goal pin: 1"
                                          (szum-instruments-tests--user request)))
                  (should (string-match-p "DEFINE goal body"
                                          (szum-instruments-tests--user request))))
@@ -471,34 +392,13 @@ the wrong workspace is visible instead of being silently accepted."
                         200 (szum-test-response-body 'anthropic reply))
                (should (equal (buffer-string) "DEFINE goal body2\n"))
                (should (buffer-modified-p))
+               ;; The pin's overlay wrapped the replacement by itself.
+               (should (equal (szum-pin-text goal) "DEFINE goal body2"))
                (should (equal (with-temp-buffer
                                 (insert-file-contents file)
                                 (buffer-string))
-                              "DEFINE goal body\n"))
-               ;; The other workspace's buffer is untouched.
-               (with-current-buffer (car foreign)
-                 (should (equal (buffer-string)
-                                "OTHER goal body\nOTHER context\n")))
-               ;; Pinning in the other workspace re-renders the single draft
-               ;; for that workspace.  The stored request must be dropped with
-               ;; it, or a resend would resolve its pin id against the wrong
-               ;; board.
-               (with-current-buffer (car foreign)
-                 (szum-test-activate-region
-                  (car (szum-instruments-tests--line-bounds 2))
-                  (cdr (szum-instruments-tests--line-bounds 2)))
-                 (call-interactively #'szum-pin-region))
-               (let ((draft (szum-instruments-tests--draft)))
-                 (should draft)
-                 (should-not (buffer-local-value 'szum-draft--request draft))
-                 (should-not (buffer-local-value 'szum-draft--model draft)))
-               (should-error (szum-send) :type 'user-error)
-               (should (= 2 szum-test-transport-count))))
-        (when (buffer-live-p (car foreign))
-          (kill-buffer (car foreign)))
-        (when (file-directory-p (cdr foreign))
-          (delete-directory (cdr foreign) t))
-        (set-buffer-modified-p nil))))))
+                              "DEFINE goal body\n"))))))
+        (set-buffer-modified-p nil))))
 
 ;;; Holes
 
@@ -520,34 +420,30 @@ the wrong workspace is visible instead of being silently accepted."
         (should (= 1 (length holes)))
         (should (equal (plist-get (car holes) :description) "parse the header")))
       (should-not (szum-hole-scan "szum-holes is a word" tokens))))
-  ;; An unvisited pin file is read through a temporary buffer: its mode is
-  ;; detected there, the fill precheck finds the language token, and no
-  ;; buffer is left behind.
+  ;; The hole tokens come from the pin's own buffer, so a language token in a
+  ;; Python goal makes a fill request even when it is sent from elsewhere.
   (szum-instruments-tests--with-workspace
       '(("main.py" . "body = NotImplementedError\n"))
     (let* ((buffer (szum-instruments-tests--open "main.py"))
-           (file (szum-instruments-tests--file "main.py"))
            (pin (with-current-buffer buffer
                   (szum-instruments-tests--add-pin 'goal 1))))
       (unwind-protect
           (progn
-            (kill-buffer buffer)
-            (should-not (get-file-buffer file))
+            (should (eq (with-current-buffer buffer major-mode) 'python-mode))
             (szum-instruments-tests--with-transport
              (szum-instruments-tests--capturing-transport)
              (with-temp-buffer
-               (setq default-directory szum-instruments-tests--workspace)
-               (szum-instruments-send 'fill (plist-get pin :id)
+               (szum-instruments-send 'fill (szum-pin-id pin)
                                       "deepseek-v4-pro"))
              ;; A hole was found: the request went out.
              (should (= 1 szum-test-transport-count))
-             ;; Reading the unvisited file for its mode left no buffer.
-             (should-not (get-file-buffer file))
              (let ((draft (szum-instruments-tests--draft)))
                (should draft)
                (with-current-buffer draft
                  (szum-transform-cancel)))))
         (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (set-buffer-modified-p nil))
           (kill-buffer buffer))))))
 
 ;;; Sending
@@ -568,23 +464,23 @@ the wrong workspace is visible instead of being silently accepted."
              (szum-test-activate-region
               (car (szum-instruments-tests--line-bounds 1))
               (cdr (szum-instruments-tests--line-bounds 1)))
-             (call-interactively #'szum-insert-goal)
+             (call-interactively #'szum-goal)
              (let ((draft (szum-instruments-tests--draft)))
                (should draft)
                (with-current-buffer draft
-                 (should (string-match-p "@@ szum fragment 1 goal"
+                 (should (string-match-p "@@ szum pin 1 goal"
                                          (buffer-string)))))
-             (let ((goal (car (szum-pinboard-goals (szum-pinboard-current)))))
+             (let ((goal (car (szum-pinboard-goals))))
                (should goal)
                ;; The request command sends at once, after target and model.
-               (szum-refine (plist-get goal :id) "opus-5.5")
+               (szum-refine (szum-pin-id goal) "opus-5.5")
                (should (= 1 szum-test-transport-count))
                (let ((draft (szum-instruments-tests--draft)))
                  (should (equal (buffer-local-value 'szum-transform--pending
                                                     draft)
                                 "szum-refine"))
                  (should (equal (buffer-local-value 'szum-draft--request draft)
-                                (cons 'refine (list (plist-get goal :id)))))
+                                (cons 'refine (list (szum-pin-id goal)))))
                  (should (equal (buffer-local-value 'szum-draft--model draft)
                                 "opus-5.5"))
                  ;; A second send is refused while one is in flight.
@@ -614,7 +510,7 @@ the wrong workspace is visible instead of being silently accepted."
               (szum-instruments-tests--with-transport
                (szum-test-transport 'anthropic '("unused"))
                (should-error
-                (szum-fill (plist-get goal :id) "deepseek-v4-pro")
+                (szum-fill (szum-pin-id goal) "deepseek-v4-pro")
                 :type 'user-error)
                (should (= 0 szum-test-transport-count))
                (should-not (szum-instruments-tests--draft)))))
@@ -631,8 +527,10 @@ the wrong workspace is visible instead of being silently accepted."
           (with-current-buffer buffer
             (let ((holed (szum-instruments-tests--add-pin 'goal 1))
                   (plain (szum-instruments-tests--add-pin 'goal 2)))
-              (should (szum-instruments--holes holed))
-              (should-not (szum-instruments--holes plain))
+              (should (szum-hole-lines (szum-pin-text holed)
+                                       (szum-hole-tokens-for buffer)))
+              (should-not (szum-hole-lines (szum-pin-text plain)
+                                           (szum-hole-tokens-for buffer)))
               (szum-instruments-tests--with-transport
                (szum-instruments-tests--capturing-transport)
                (cl-letf (((symbol-function 'szum-llm-select-model)
@@ -644,74 +542,79 @@ the wrong workspace is visible instead of being silently accepted."
                (let ((user (szum-instruments-tests--user
                             (car (last szum-test-requests)))))
                  (should (string-match-p
-                          (format "Goal fragment: %d\\." (plist-get holed :id))
+                          (format "Goal pin: %d, hole line"
+                                  (szum-pin-id holed))
                           user))
-                 (should-not (string-match-p "Goal fragments:" user))
+                 (should-not (string-match-p "Goal pins:" user))
                  (should-not (string-match-p
-                              (format "Goal fragment: %d\\."
-                                      (plist-get plain :id))
+                              (format "Goal pin: %d," (szum-pin-id plain))
                               user)))
                ;; The stored request names only the hole-bearing goal.
                (let ((draft (szum-instruments-tests--draft)))
                  (should draft)
                  (should (equal (buffer-local-value 'szum-draft--request draft)
-                                (cons 'fill (list (plist-get holed :id)))))
+                                (cons 'fill (list (szum-pin-id holed)))))
                  (with-current-buffer draft
                    (szum-transform-cancel))))))
         (set-buffer-modified-p nil)))))
 
-(ert-deftest szum-instruments-test-clear-commands ()
-  ;; A deletion shows the draft, creating it when none was on screen; a no-op
-  ;; deletion only messages and creates no draft.  Each clear command removes
-  ;; its kinds and keeps the others, and a removed goal shows the draft too.
+(ert-deftest szum-instruments-test-clear-pins-kinds ()
+  ;; One command clears each kind; `all` empties.  `szum-unpin` removes a pin
+  ;; of either kind.  A no-op only messages and creates no draft.
   (szum-instruments-tests--with-workspace
-      '(("main.el" . "GOAL one\nGOAL two\nCONTEXT part\nPERSIST part\n"))
+      '(("main.el" . "GOAL one\nGOAL two\nCONTEXT part\n"))
     (let ((buffer (szum-instruments-tests--open)))
       (unwind-protect
           (with-current-buffer buffer
-            (let ((board (szum-pinboard-current))
-                  (kill-draft
+            (let ((kill-draft
                    (lambda ()
                      (let ((draft (szum-instruments-tests--draft)))
                        (when draft (kill-buffer draft))))))
               (szum-instruments-tests--add-pin 'goal 1)
               (szum-instruments-tests--add-pin 'goal 2)
               (szum-instruments-tests--add-pin 'context 3)
-              (szum-instruments-tests--add-pin 'persistent 4)
               (cl-letf (((symbol-function 'y-or-n-p)
                          (lambda (_prompt) t)))
-                ;; clear-goals with no draft on screen creates the draft.
+                ;; Clearing goals keeps the context pin and shows the draft.
                 (should-not (szum-instruments-tests--draft))
-                (szum-clear-goals)
+                (szum-test-with-messages
+                 (szum-clear 'goal)
+                 (should (string-match-p "removed 2 goal pins"
+                                         szum-test-last-message)))
                 (should (szum-instruments-tests--draft))
-                (should (equal
-                         (sort (mapcar (lambda (pin)
-                                         (symbol-name (plist-get pin :kind)))
-                                       (szum-pinboard-pins board))
-                               #'string<)
-                         '("context" "persistent")))
+                (should (equal (mapcar #'szum-pin-kind (szum-pinboard-pins))
+                               '(context)))
                 (with-current-buffer (szum-instruments-tests--draft)
-                  (should (string-match-p "2 pins" (buffer-string)))
+                  (should (string-match-p "1 pins" (buffer-string)))
                   (should-not (string-match-p "GOAL" (buffer-string))))
-                ;; Removing a goal also creates and shows the draft.
+                ;; `szum-unpin` removes a goal too.
                 (szum-instruments-tests--add-pin 'goal 1)
                 (funcall kill-draft)
-                (should-not (szum-instruments-tests--draft))
-                (szum-remove-goal
-                 (plist-get (car (szum-pinboard-goals board)) :id))
-                (should (szum-instruments-tests--draft))
+                (szum-unpin (szum-pin-id (car (szum-pinboard-goals))))
+                (should (equal (mapcar #'szum-pin-kind (szum-pinboard-pins))
+                               '(context)))
                 (with-current-buffer (szum-instruments-tests--draft)
-                  (should (string-match-p "2 pins" (buffer-string)))
+                  (should (string-match-p "1 pins" (buffer-string)))
                   (should-not (string-match-p "GOAL" (buffer-string))))
-                ;; Put goals back: clearing context shows a fresh draft.
+                ;; `szum-unpin` removes the context pin as well.
                 (szum-instruments-tests--add-pin 'goal 1)
                 (szum-instruments-tests--add-pin 'goal 2)
                 (funcall kill-draft)
-                (should-not (szum-instruments-tests--draft))
-                (szum-clear-context)
-                (should (szum-instruments-tests--draft))
-                (should (equal (mapcar (lambda (pin) (plist-get pin :kind))
-                                       (szum-pinboard-pins board))
+                (szum-unpin (szum-pin-id (car (szum-pinboard-pins))))
+                (should (equal (mapcar #'szum-pin-kind (szum-pinboard-pins))
+                               '(goal goal)))
+                (with-current-buffer (szum-instruments-tests--draft)
+                  (should (string-match-p "2 pins" (buffer-string)))
+                  (should (string-match-p "GOAL one" (buffer-string)))
+                  (should-not (string-match-p "CONTEXT part" (buffer-string))))
+                ;; Clearing context keeps the goals.
+                (szum-instruments-tests--add-pin 'context 3)
+                (funcall kill-draft)
+                (szum-test-with-messages
+                 (szum-clear 'context)
+                 (should (string-match-p "removed 1 context pin"
+                                         szum-test-last-message)))
+                (should (equal (mapcar #'szum-pin-kind (szum-pinboard-pins))
                                '(goal goal)))
                 (with-current-buffer (szum-instruments-tests--draft)
                   (should (string-match-p "2 pins" (buffer-string)))
@@ -719,97 +622,32 @@ the wrong workspace is visible instead of being silently accepted."
                   (should-not (string-match-p "CONTEXT part" (buffer-string))))
                 ;; Everything goes: the fresh draft is empty.
                 (funcall kill-draft)
-                (should-not (szum-instruments-tests--draft))
-                (szum-clear-pinboard)
-                (should-not (szum-pinboard-pins board))
+                (szum-test-with-messages
+                 (szum-clear 'all)
+                 (should (string-match-p "removed 2 pins"
+                                         szum-test-last-message)))
+                (should-not (szum-pinboard-pins))
                 (should (szum-instruments-tests--draft))
                 (with-current-buffer (szum-instruments-tests--draft)
                   (should (string-match-p "0 pins" (buffer-string)))
-                  (should-not (string-match-p "@@ szum fragment"
+                  (should-not (string-match-p "@@ szum pin"
                                               (buffer-string))))
                 ;; Nothing left: a message only, and no draft is created.
                 (funcall kill-draft)
                 (should-not (szum-instruments-tests--draft))
                 (szum-test-with-messages
-                 (szum-clear-pinboard)
+                 (szum-clear 'all)
                  (should (string-match-p "no pins to remove"
                                          (or szum-test-last-message ""))))
-                (should-not (szum-instruments-tests--draft)))))
-        (set-buffer-modified-p nil)))))
-
-(ert-deftest szum-instruments-test-clear-stale ()
-  ;; Staleness is judged after re-resolving against the live buffer: a pin
-  ;; whose text is gone is removed while a fresh pin stays, the board is saved
-  ;; and the draft is shown; a no-op clear messages and creates no draft.
-  (szum-instruments-tests--with-workspace
-      '(("main.el" . "GOAL fresh\nSTALE gone\n"))
-    (let ((buffer (szum-instruments-tests--open)))
-      (unwind-protect
-          (with-current-buffer buffer
-            (let* ((board (szum-pinboard-current))
-                   (fresh (szum-instruments-tests--add-pin 'goal 1))
-                   (stale (szum-instruments-tests--add-pin 'goal 2))
-                   (pinboard-file
-                    (expand-file-name ".szum/pinboard.eld"
-                                      szum-instruments-tests--workspace)))
-              ;; Delete the second pinned text: that pin no longer resolves.
-              (goto-char (point-min))
-              (forward-line 1)
-              (delete-region (line-beginning-position) (line-end-position))
-              (should-not (szum-instruments-tests--draft))
-              (let ((confirm nil))
-                (cl-letf (((symbol-function 'y-or-n-p)
-                           (lambda (_prompt) confirm)))
-                  ;; Declining changes nothing and creates no draft.
-                  (szum-test-with-messages
-                   (szum-clear-stale)
-                   (should (string-match-p "cancelled"
-                                           szum-test-last-message)))
-                  (should (szum-pinboard-find board (plist-get stale :id)))
-                  (should-not (szum-instruments-tests--draft))
-                  ;; Confirming removes only the stale pin and shows the draft.
-                  (setq confirm t)
-                  (szum-test-with-messages
-                   (szum-clear-stale)
-                   (should (string-match-p "removed 1 stale pin"
-                                           szum-test-last-message))))
-                (should-not (szum-pinboard-find board (plist-get stale :id)))
-                (should (szum-pinboard-find board (plist-get fresh :id)))
-                (should-not (plist-get (szum-pinboard-find
-                                        board (plist-get fresh :id))
-                                       :stale))
-                (let ((draft (szum-instruments-tests--draft)))
-                  (should draft)
-                  (with-current-buffer draft
-                    (should (string-match-p "1 pins" (buffer-string)))
-                    (should (string-match-p "GOAL fresh" (buffer-string)))
-                    (should-not (string-match-p "STALE gone"
-                                                (buffer-string)))))
-                ;; The board was saved without the stale pin.
-                (should (file-exists-p pinboard-file))
-                (with-temp-buffer
-                  (insert-file-contents pinboard-file)
-                  (should-not (string-match-p "STALE gone"
-                                              (buffer-string)))
-                  (should (string-match-p "GOAL fresh" (buffer-string))))
-                ;; A second call with nothing stale messages and creates no
-                ;; draft when none is shown.
-                (kill-buffer (szum-instruments-tests--draft))
-                (szum-test-with-messages
-                 (szum-clear-stale)
-                 (should (string-match-p "no stale pins to remove"
-                                         szum-test-last-message)))
                 (should-not (szum-instruments-tests--draft)))))
         (set-buffer-modified-p nil)))))
 
 ;;; Command surface
 
 (ert-deftest szum-instruments-test-commands-are-interactive ()
-  (dolist (command '(szum-insert-goal szum-remove-goal szum-pin-region
-                     szum-pin-context szum-unpin szum-refine szum-fill
-                     szum-consult szum-send szum-clear-goals
-                     szum-clear-context szum-clear-pinboard
-                     szum-clear-stale))
+  (dolist (command '(szum-goal szum-pin szum-unpin
+                     szum-refine szum-fill szum-consult szum-send
+                     szum-clear))
     (should (commandp command))
     (should (commandp command t))))
 

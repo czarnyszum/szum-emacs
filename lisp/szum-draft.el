@@ -11,22 +11,23 @@
 ;; The draft is the request that is sent to the model: the pinboard rendered
 ;; into one read-only buffer.  Rendering is total — the draft is rebuilt from
 ;; the pins at every instrument call, never patched — so hand edits do not
-;; survive, and equal pinboards render byte-identically.  Stable order and a
-;; fixed fragment delimiter are what let the backend cache the request prefix
-;; and let a reply name a fragment by pin id.
+;; survive, and equal pinboards render byte-identically.  Stable order and the
+;; two header forms are what let the backend cache the request prefix and let a
+;; reply address a fragment by pin id and a line number.
 ;;
-;; `szum-draft-build' is pure and reads pins only.  `szum-draft-install'
+;; `szum-draft-build' is pure and reads the live pins only.  `szum-draft-install'
 ;; writes the built text into the current buffer, `szum-draft-show' does both
-;; and displays the draft buffer, and `szum-draft-mode' re-renders with `g',
-;; buries with `q', and turns every fragment header line into a button that
-;; jumps to the pinned source.  The header line of a goal fragment — the
-;; fragments the model may change — is highlighted with `szum-draft-goal'.
+;; and displays the draft buffer, and `szum-draft-mode' re-renders with `g'
+;; and turns every fragment header line into a button that jumps to the pinned
+;; source.  A goal fragment's body carries a `k|' line gutter and its header is
+;; highlighted with `szum-draft-goal'.
 
 ;;; Code:
 
 (require 'button)
 (require 'cl-lib)
 (require 'subr-x)
+(require 'szum-holes)
 (require 'szum-pinboard)
 (require 'szum-transform)
 
@@ -53,18 +54,7 @@ property: it never alters the rendered text."
   :group 'szum-draft)
 
 (defconst szum-draft--sentinel "@@ szum "
-  "Prefix of every structural line in the draft.
-A fragment whose own text has a line starting with this would be
-indistinguishable from the rendered structure, so `szum-draft-build'
-refuses the board instead of rendering an ambiguous request.")
-
-(defconst szum-draft--subtitle
-  ";; rebuilt from the pinboard at every call; hand edits do not survive."
-  "Second line of the draft, fixed because the rendered text is compared.")
-
-(defvar-local szum-draft--workspace nil
-  "Workspace directory of the pinboard the draft was rendered from, or nil.")
-(put 'szum-draft--workspace 'permanent-local t)
+  "Prefix of every structural line in the draft.")
 
 (defvar-local szum-draft--render nil
   "The `szum-draft-render' the buffer currently displays, or nil.")
@@ -74,19 +64,22 @@ refuses the board instead of rendering an ambiguous request.")
   "The request (request name and target) of the last send, or nil.")
 
 (defvar-local szum-draft--model nil
-  "The model spec of the last send, or nil.")
+  "The model id of the last send, or nil.")
 
 (cl-defstruct (szum-draft-render (:constructor szum-draft-render-create))
   "One rendering of a pinboard.
 
-BOARD is the pinboard the rendering was built from.  TICK is the draft
-buffer's `buffer-chars-modified-tick' immediately after the rendering was
-installed, or nil before installation.  FRAGMENTS is a list of plists, in
-draft order, one per rendered pin, with keys :pin (the pin id), :kind,
-:file, :text, :stale, :begin and :end.  :begin and :end delimit the
-fragment in the draft buffer, header line included, as a buffer region:
-:BEGIN is inclusive and :END is exclusive."
-  board tick fragments)
+TICK is the draft buffer's `buffer-chars-modified-tick' immediately after
+the rendering was installed, or nil before installation.  TICKS is an alist
+of (BUFFER . TICK) for every live pinned buffer at build time, used to report
+an outdated draft.  FRAGMENTS is a list of plists, in draft order, one per
+rendered pin, with keys :pin (the pin id), :kind, :location, :text (the
+send-time snapshot), :lines (the line count), :slots (the hole lines of a
+named goal in a fill render, nil otherwise), :buffer (the pin's buffer at
+build time), :begin and :end.  :begin and :end delimit the fragment in the
+draft buffer, header line included, as a buffer region: :BEGIN is inclusive
+and :END is exclusive."
+  fragments tick ticks)
 
 (defun szum-draft--title (count)
   "Return the draft title line for COUNT rendered pins."
@@ -94,112 +87,102 @@ fragment in the draft buffer, header line included, as a buffer region:
   ;; depend on how the source file is decoded.
   (format ";; szum draft %s %d pins" (string #x2014) count))
 
-(defun szum-draft--file-name (pin)
-  "Return the file name PIN's header displays.
+(defun szum-draft--lines (text)
+  "Return the lines of TEXT, without an extra line for a final terminator."
+  (let ((lines (split-string (or text "") "\n")))
+    (if (and lines (string-empty-p (car (last lines))))
+        (butlast lines)
+      lines)))
 
-An absolute :file is shown by its base name.  A non-absolute :file is shown
-as it stands, which covers a pin that refers to a buffer name rather than a
-file.  A pin without either renders with a placeholder."
-  (let ((file (plist-get pin :file)))
-    (cond
-     ((not (and (stringp file) (not (string-empty-p file)))) "<no file>")
-     ((file-name-absolute-p file) (file-name-nondirectory file))
-     (t file))))
+(defun szum-draft--body (kind text)
+  "Return a fragment of KIND rendered from TEXT as a draft body.
+A goal body is every line prefixed with `<n>|', unpadded; a context body is
+TEXT verbatim."
+  (if (eq kind 'goal)
+      (let ((number 0))
+        (mapconcat (lambda (line)
+                     (setq number (1+ number))
+                     (format "%d|%s" number line))
+                   (szum-draft--lines text)
+                   "\n"))
+    text))
 
-(defun szum-draft--line-count (text)
-  "Return the number of lines TEXT spans; the empty string is one line."
-  (let ((count 1)
-        (start 0))
-    (while (string-match "\n" text start)
-      (setq count (1+ count)
-            start (match-end 0)))
-    count))
+(defun szum-draft--pin-header (fragment)
+  "Return the draft header line for FRAGMENT, without its trailing newline."
+  (if (eq (plist-get fragment :kind) 'goal)
+      (format "%spin %s %s %s (%d lines)"
+              szum-draft--sentinel
+              (plist-get fragment :pin)
+              (plist-get fragment :kind)
+              (plist-get fragment :location)
+              (plist-get fragment :lines))
+    (format "%spin %s %s %s"
+            szum-draft--sentinel
+            (plist-get fragment :pin)
+            (plist-get fragment :kind)
+            (plist-get fragment :location))))
 
-(defun szum-draft--pos-range (pos text)
-  "Return the (FIRST LAST) line numbers of TEXT pinned at POS, or nil.
+(defun szum-draft-build (&optional request targets)
+  "Build the draft text from the live pins and return its render.
 
-LAST is derived from the number of lines TEXT spans, so a pin whose text was
-pinned by position and stored text reports the range it covered when it was
-taken.  Return nil when POS is not an integer, in which case the header omits
-the line range."
-  (when (integerp pos)
-    (list pos (+ pos (1- (szum-draft--line-count text))))))
+Pure: only the pins are read, never a draft buffer.  Pins render in
+`szum-pinboard-pins' order — context, then goals, each group in id order —
+so two builds of the same pins are byte-identical and a stable request
+prefix reaches the backend.
 
-(defun szum-draft--pin-header (pin)
-  "Return the draft header line for PIN, without its trailing newline."
-  (let* ((text (or (plist-get pin :text) ""))
-         (range (szum-draft--pos-range (plist-get pin :pos) text))
-         (stale (plist-get pin :stale)))
-    (concat (format "%sfragment %s %s %s"
-                    szum-draft--sentinel
-                    (plist-get pin :id)
-                    (plist-get pin :kind)
-                    (szum-draft--file-name pin))
-            (when range
-              (format ":%d-%d" (car range) (cadr range)))
-            (when stale
-              (format " STALE(%s)" stale)))))
+The draft starts with the title line, then one block per pin: the header
+line, then the fragment text.  A context header is
+`@@ szum pin ID context LOCATION'; a goal header adds the line count and the
+body carries a `<n>|' gutter.  Blocks are separated by one blank line and
+nothing follows the last fragment.
 
-(defun szum-draft--check-fragment-text (pin)
-  "Signal `user-error' when PIN's text contains a draft delimiter line."
-  (let ((text (or (plist-get pin :text) "")))
-    (dolist (line (split-string text "\n"))
-      (when (string-prefix-p szum-draft--sentinel line)
-        (user-error "szum-draft: pin %s contains a line starting with %S"
-                    (plist-get pin :id) szum-draft--sentinel)))))
-
-(defun szum-draft--fragment-header (board fragment)
-  "Return the header line for FRAGMENT of BOARD, without its newline.
-
-The header is regenerated from the pin when BOARD still holds it, so it
-carries the pin's current position; a render built without the board falls
-back to the fragment's own keys and renders without a line range."
-  (let ((pin (and board (szum-pinboard-find board (plist-get fragment :pin)))))
-    (szum-draft--pin-header
-     (or pin
-         (list :id (plist-get fragment :pin)
-               :kind (plist-get fragment :kind)
-               :file (plist-get fragment :file)
-               :text (plist-get fragment :text)
-               :stale (plist-get fragment :stale))))))
-
-(defun szum-draft-build (board)
-  "Build the draft text for BOARD and return its `szum-draft-render'.
-
-Pure: only the pins of BOARD are read, never a draft buffer.  Pins render in
-`szum-pinboard-ordered' order — persistent, then context, then goals, each
-group in the order it was added — so two builds of the same board are
-byte-identical and a stable request prefix reaches the backend.
-
-The draft starts with a two-line title, then one block per pin: the header
-line `@@ szum fragment ID KIND FILE:A-B', optionally ending in
-` STALE(REASON)', then the fragment text verbatim.  Blocks are separated by
-one blank line and nothing follows the last fragment.
-
-Signal `user-error' when any pin's text contains a line that starts with
-\"@@ szum \": such text would read as draft structure, so the request is
-refused rather than sent ambiguous."
-  (let ((pins (szum-pinboard-ordered board))
-        (text "")
-        (fragments nil))
+REQUEST, when `fill', records the hole lines of each named goal in its
+fragment; TARGETS is the named goal id list.  A non-fill render records no
+slots, so the hole checks stay dormant for refine and consult."
+  (let ((pins (szum-pinboard-pins))
+        (text nil)
+        (fragments nil)
+        (ticks nil))
     (dolist (pin pins)
-      (szum-draft--check-fragment-text pin))
-    (setq text (concat (szum-draft--title (length pins))
-                       "\n" szum-draft--subtitle))
+      (let ((buffer (szum-pin-buffer pin)))
+        (when (and buffer (not (assq buffer ticks)))
+          (push (cons buffer (buffer-chars-modified-tick buffer)) ticks))))
+    (setq text (szum-draft--title (length pins)))
     (dolist (pin pins)
-      (let ((body (or (plist-get pin :text) "")))
-        (setq text (concat text "\n\n"))
+      (let* ((body (or (szum-pin-text pin) ""))
+             (lines (length (szum-draft--lines body)))
+             (id (szum-pin-id pin))
+             (kind (szum-pin-kind pin))
+             (buffer (szum-pin-buffer pin))
+             (location (szum-pinboard-location pin))
+             (slots (and (eq request 'fill)
+                         (eq kind 'goal)
+                         (memql id targets)
+                         (szum-hole-lines
+                          body (szum-hole-tokens-for buffer)))))
+        ;; One blank line before every header: a body that already ends with
+        ;; a terminator needs one more newline, any other body needs two.
+        (setq text (concat text (if (eq (aref text (1- (length text))) ?\n)
+                                    "\n" "\n\n")))
         (let ((begin (1+ (length text))))
-          (setq text (concat text (szum-draft--pin-header pin) "\n" body))
-          (push (list :pin (plist-get pin :id)
-                      :kind (plist-get pin :kind)
-                      :file (plist-get pin :file)
+          (setq text (concat text
+                             (szum-draft--pin-header
+                              (list :pin id :kind kind :location location
+                                    :lines lines))
+                             "\n"
+                             (szum-draft--body kind body)))
+          (push (list :pin id
+                      :kind kind
+                      :location location
                       :text body
-                      :stale (plist-get pin :stale)
+                      :lines lines
+                      :slots slots
+                      :buffer buffer
                       :begin begin
                       :end (1+ (length text)))
                 fragments))))
-    (szum-draft-render-create :board board :fragments (nreverse fragments))))
+    (szum-draft-render-create :fragments (nreverse fragments)
+                              :ticks (nreverse ticks))))
 
 (defun szum-draft-install (render)
   "Replace the current buffer's contents with RENDER.
@@ -215,18 +198,16 @@ A goal fragment's header line gets the `szum-draft-goal' face, so goal
 fragments stand out while their body keeps the default face.  The face is
 added after the header button is made so both survive; face properties change
 no characters, so they do not move the recorded tick."
-  (let ((board (szum-draft-render-board render))
-        (fragments (szum-draft-render-fragments render))
+  (let ((fragments (szum-draft-render-fragments render))
         (position (point))
         (inhibit-read-only t))
     (atomic-change-group
       (erase-buffer)
       (insert (szum-draft--title (length fragments)))
-      (insert "\n" szum-draft--subtitle)
       (dolist (fragment fragments)
-        (insert "\n\n")
+        (insert (if (eq (char-before (point-max)) ?\n) "\n" "\n\n"))
         (let ((begin (point)))
-          (insert-text-button (szum-draft--fragment-header board fragment)
+          (insert-text-button (szum-draft--pin-header fragment)
                               :type 'szum-draft-pin
                               :pin (plist-get fragment :pin))
           ;; Point is still at the header's end, so the region is the header
@@ -234,33 +215,24 @@ no characters, so they do not move the recorded tick."
           (when (eq (plist-get fragment :kind) 'goal)
             (add-face-text-property begin (point) 'szum-draft-goal))
           (insert "\n")
-          (insert (or (plist-get fragment :text) "")))))
+          (insert (szum-draft--body (plist-get fragment :kind)
+                                    (plist-get fragment :text))))))
     (setq-local szum-draft--render render)
     (set-buffer-modified-p nil)
     (goto-char (min position (point-max)))
     (setf (szum-draft-render-tick render) (buffer-chars-modified-tick))))
 
-(defun szum-draft--board-workspace (board)
-  "Return BOARD's workspace directory, or nil."
-  (let ((workspace (szum-pinboard-workspace board)))
-    (and (stringp workspace) workspace)))
-
 ;;;###autoload
-(defun szum-draft-show (board)
-  "Render BOARD into the draft buffer and display it, returning the buffer.
-
-The buffer named by `szum-draft-buffer-name' is reused.  It switches to
-`szum-draft-mode' and its `default-directory' becomes the board's workspace,
-so paths and commands started from the draft resolve in the workspace.
-Because the draft is rebuilt from the pins, any hand edit is discarded."
-  (let ((render (szum-draft-build board))
+(defun szum-draft-show ()
+  "Render the live pins into the draft buffer and display it.
+Return the buffer.  The buffer named by `szum-draft-buffer-name' is reused.
+It switches to `szum-draft-mode', so that the draft is rebuilt from the
+pins at every call and any hand edit is discarded."
+  (let ((render (szum-draft-build))
         (buffer (get-buffer-create szum-draft-buffer-name)))
     (with-current-buffer buffer
       (unless (derived-mode-p 'szum-draft-mode)
         (szum-draft-mode))
-      (setq-local szum-draft--workspace (szum-draft--board-workspace board))
-      (when szum-draft--workspace
-        (setq default-directory szum-draft--workspace))
       (szum-draft-install render)
       (goto-char (point-min)))
     (display-buffer buffer)
@@ -276,60 +248,49 @@ current buffer has no render or POS is outside every fragment."
                         (szum-draft-render-fragments szum-draft--render))))
     (cl-loop for fragment in fragments
              when (and (>= pos (plist-get fragment :begin))
-                       (< pos (plist-get fragment :end)))
+                        (< pos (plist-get fragment :end)))
              return (plist-get fragment :pin))))
+
+(defun szum-draft--outdated-p ()
+  "Return non-nil when the installed render no longer matches the live pins."
+  (let ((render szum-draft--render))
+    (or (cl-some (lambda (entry)
+                   (or (not (buffer-live-p (car entry)))
+                       (/= (cdr entry)
+                           (buffer-chars-modified-tick (car entry)))))
+                 (szum-draft-render-ticks render))
+        (cl-some (lambda (fragment)
+                   (null (szum-pinboard-find (plist-get fragment :pin))))
+                 (szum-draft-render-fragments render)))))
 
 (defun szum-draft--state-line ()
   "Return the draft header-line text for the request state, or nil.
 
-The in-flight state is read from the buffer-local
-`szum-transform--pending'; showing it changes no text, so it does not move
-the buffer's modification tick."
-  (when szum-transform--pending
-    (format "%s: request in flight" szum-transform--pending)))
+The in-flight state comes first, then `outdated' when a pinned buffer's tick
+changed or a rendered pin is gone.  Ticks are read, not hooked: re-rendering
+on a buffer change would move the draft's own tick and discard a reply in
+flight, and every send re-renders anyway."
+  (cond
+   (szum-transform--pending
+    (format "%s: request in flight" szum-transform--pending))
+   ((and szum-draft--render (szum-draft--outdated-p))
+    "outdated: a pinned buffer changed; g re-renders")))
 
 (defun szum-draft--revert (&optional _ignore-auto _noconfirm)
-  "Rebuild the draft buffer from the board of the stored render."
+  "Rebuild the draft buffer from the live pins."
   (unless szum-draft--render
     (user-error "szum-draft: this buffer holds no render to rebuild"))
-  (szum-draft-install
-   (szum-draft-build (szum-draft-render-board szum-draft--render))))
-
-(defun szum-draft--goto-position (pos)
-  "Move point as close to POS as the widened buffer allows."
-  (when (integerp pos)
-    (save-restriction
-      (widen)
-      (goto-char (max (point-min) (min pos (point-max)))))))
+  (szum-draft-install (szum-draft-build)))
 
 (defun szum-draft--jump-to-pin (button)
-  "Jump to the source of the pin stored on BUTTON.
-
-The pin is resolved against the live source first, so the jump lands on the
-text where it moved to.  A pin that no longer resolves is reported, and the
-jump falls back to its remembered position."
+  "Jump to the source of the pin stored on BUTTON."
   (let* ((id (button-get button :pin))
-         (render (buffer-local-value 'szum-draft--render (current-buffer)))
-         (pin (and render (szum-pinboard-find (szum-draft-render-board render)
-                                               id))))
-    (unless pin
-      (user-error "szum-draft: pin %s is no longer on the pinboard" id))
-    (let* ((resolved (szum-pin-resolve pin))
-           (stale (plist-get resolved :stale))
-           (file (plist-get pin :file))
-           (pos (or (plist-get resolved :pos) (plist-get pin :pos))))
-      (when stale
-        (message "szum-draft: pin %s is stale (%s); jumping to the remembered place"
-                 id stale))
-      (cond
-       ((and (stringp file) (file-name-absolute-p file) (file-readable-p file))
-        (pop-to-buffer (find-file-noselect file))
-        (szum-draft--goto-position pos))
-       ((and (stringp file) (get-buffer file))
-        (pop-to-buffer (get-buffer file))
-        (szum-draft--goto-position pos))
-       (t
-        (user-error "szum-draft: pin %s has no live source to jump to" id))))))
+         (pin (szum-pinboard-find id))
+         (buffer (and pin (szum-pin-buffer pin))))
+    (unless (and pin buffer)
+      (user-error "szum-draft: pin %d is no longer on the pinboard" id))
+    (pop-to-buffer buffer)
+    (goto-char (szum-pin-start pin))))
 
 (define-button-type 'szum-draft-pin
   'action #'szum-draft--jump-to-pin
@@ -341,22 +302,13 @@ jump falls back to its remembered position."
 
 The buffer is read-only and holds a rendering, not a document: it is
 rebuilt from the pinboard on every instrument call.  \\[revert-buffer]
-re-renders it from the stored board and \\[szum-draft-bury] buries it; each
-fragment header line is a button that jumps to the pinned source."
+re-renders it from the live pins; each fragment header line is a button
+that jumps to the pinned source."
   (setq buffer-read-only t)
   (setq-local revert-buffer-function #'szum-draft--revert)
-  (setq-local header-line-format '(:eval (szum-draft--state-line)))
-  (when szum-draft--workspace
-    (setq default-directory szum-draft--workspace)))
+  (setq-local header-line-format '(:eval (szum-draft--state-line))))
 
-(define-key szum-draft-mode-map (kbd "q") #'szum-draft-bury)
 (define-key szum-draft-mode-map (kbd "g") #'revert-buffer)
-
-;;;###autoload
-(defun szum-draft-bury ()
-  "Bury the draft buffer."
-  (interactive)
-  (bury-buffer))
 
 (provide 'szum-draft)
 ;;; szum-draft.el ends here

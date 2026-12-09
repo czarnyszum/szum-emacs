@@ -197,14 +197,19 @@ silently dropped."
           (szum-transform--apply-result result context)))))))
 
 (defun szum-transform--apply-result (result context)
-  "Apply RESULT under CONTEXT, showing the answer when the apply fails."
+  "Apply RESULT under CONTEXT, showing the answer when the apply fails.
+
+A non-empty string returned by the apply function is reported in place of
+\"done\", so a plugin can report a detail after a successful apply."
   (let ((command (plist-get context :command))
         (apply-function (or (plist-get context :apply)
                             (szum-transform--default-apply context))))
     (condition-case apply-error
-        (progn
-          (funcall apply-function (plist-get result :text))
-          (message "%s: done" command))
+        (let ((detail (funcall apply-function (plist-get result :text))))
+          (message "%s: %s" command
+                   (if (and (stringp detail) (not (string-empty-p detail)))
+                       detail
+                     "done")))
       (error
        (let ((reason (error-message-string apply-error)))
          (szum-transform-show-result
