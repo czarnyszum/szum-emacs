@@ -3,8 +3,10 @@
 ;;; Commentary:
 
 ;; Regression tests for the delta applier of `szum-patch'.  One table drives
-;; one success per verb, the range and conflict refusals, the reply checks, the
-;; gutter false positive and a two-edit batch.
+;; one success per verb, the same edits as JSON with and without a fence, a
+;; JSON blank line, a malformed JSON reply, the text fallback, the range and
+;; conflict refusals, the reply checks, the gutter false positive and a
+;; two-edit batch.
 ;;
 ;; Each case builds live pins in a temporary file, renders them with
 ;; `szum-draft-build', applies a reply with `szum-patch-apply-reply', and
@@ -68,6 +70,30 @@ PINS is a list of (KIND BEG END); nil BEG and END pin the whole file.  Return
 
 (defconst szum-patch-tests--delta-cases
   '((replace-single
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum pin 1 replace 2\nTWO\n@@ szum end\n" (1) nil
+     "1\nTWO\n3\n4\n")
+    (json-replace
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "{\"edits\":[{\"pin\":1,\"verb\":\"replace\",\"from\":2,\"lines\":[\"TWO\"]}]}\n"
+     (1) nil
+     "1\nTWO\n3\n4\n")
+    (json-fenced
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "```json\n{\"edits\":[{\"pin\":1,\"verb\":\"replace\",\"from\":2,\"lines\":[\"TWO\"]}]}\n```\n"
+     (1) nil
+     "1\nTWO\n3\n4\n")
+    (json-empty-string-line
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "{\"edits\":[{\"pin\":1,\"verb\":\"replace\",\"from\":2,\"lines\":[\"A\",\"\",\"B\"]}]}\n"
+     (1) nil
+     "1\nA\n\nB\n3\n4\n")
+    (json-malformed
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "{\"edits\":[{\"pin\":1,\"verb\":\"replace\",\"from\":2,\"lines\":[\"TWO\"]}"
+     (1) "reply is JSON but does not parse"
+     "1\n2\n3\n4\n")
+    (text-fallback
      "1\n2\n3\n4\n" ((goal nil nil))
      "@@ szum pin 1 replace 2\nTWO\n@@ szum end\n" (1) nil
      "1\nTWO\n3\n4\n")

@@ -280,6 +280,24 @@ message names the model and up to three models that do.  SPEC is not mutated."
          (if capable (format " (e.g. %s)" (string-join capable ", ")) ""))))
     (plist-put (copy-sequence spec) :reasoning level)))
 
+(defun szum-llm-with-reasoning (spec level)
+  "Return a copy of SPEC that requests reasoning LEVEL.
+
+A nil LEVEL, or a SPEC that advertises no levels, leaves SPEC unchanged: a
+model without reasoning support silently sends no reasoning entries.  Signal
+`user-error' when SPEC advertises levels but not LEVEL.  SPEC is not mutated."
+  (if (or (null level)
+          (null (szum-llm-reasoning-levels spec)))
+      spec
+    (let ((levels (szum-llm-reasoning-levels spec)))
+      (unless (member level levels)
+        (user-error
+         "szum-llm: model %s does not advertise reasoning level %s (levels: %s)"
+         (szum-llm-spec-label spec)
+         level
+         (or (and levels (string-join levels ", ")) "none")))
+      (plist-put (copy-sequence spec) :reasoning level))))
+
 (defun szum-llm--reasoning-payload (format spec)
   "Return the payload entries that request SPEC's :reasoning for FORMAT.
 
@@ -314,6 +332,21 @@ Completions as `reasoning_effort'."
         (json-null nil)
         (json-false nil))
     (json-read-from-string string)))
+
+(defun szum-llm-parse-json-strict (string)
+  "Parse JSON STRING into alists with symbol keys, or signal.
+
+Unlike `szum-llm-parse-json', this refuses invalid JSON instead of accepting
+the lenient extensions of `json-read', such as a trailing comma, and names a
+truncated value.  The native reader supplies the precise complaint when the
+build has one; a build without native JSON falls back to `szum-llm-parse-json'."
+  (if (fboundp 'json-parse-string)
+      (funcall 'json-parse-string string
+               :object-type 'alist
+               :array-type 'list
+               :null-object nil
+               :false-object nil)
+    (szum-llm-parse-json string)))
 
 (defun szum-llm-extract-text (format response)
   "Extract the assistant text from RESPONSE for wire FORMAT."

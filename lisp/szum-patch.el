@@ -9,11 +9,13 @@
 ;;; Commentary:
 
 ;; The strict applier for a `refine' or `fill' reply.  The model answers with
-;; edit blocks: each block names a goal pin, a verb and a line or line range,
-;; and carries the lines to write.  This file parses that reply, plans every
-;; block against the send-time snapshot, checks it against the live buffers,
-;; and only then applies all of it.  A reply with any violation is refused
-;; whole, so a partial or invalid patch never reaches a buffer.
+;; edits: each names a goal pin, a verb and a line or line range, and carries
+;; the lines to write.  The reply is JSON, one object with an `edits' array; a
+;; line-addressed text form with an `@@ szum end' terminator is still accepted
+;; as a fallback.  This file parses either form into the same blocks, plans
+;; every block against the send-time snapshot, checks it against the live
+;; buffers, and only then applies all of it.  A reply with any violation is
+;; refused whole, so a partial or invalid patch never reaches a buffer.
 ;;
 ;; Two phases, one guarantee.  Planning reads the reply, the render record from
 ;; `szum-draft' and the pins' buffers; it edits nothing and therefore cannot
@@ -36,6 +38,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'szum-holes)
+(require 'szum-llm)
 (require 'szum-pinboard)
 (require 'szum-draft)
 (require 'szum-transform)
@@ -147,12 +150,14 @@ wrapper's delimiters."
         :content nil
         :line line))
 
-(defun szum-patch--finish-block (block)
+(defun szum-patch--finish-block (block &optional keep-trailing-blank)
   "Validate BLOCK and return it with its content in reply order.
 
 Blank lines at the end of the content separate it from the next header and are
 dropped before validation; blank lines inside the content are kept.  A delete
-carrying only blank lines is therefore empty content and is accepted."
+carrying only blank lines is therefore empty content and is accepted.  With
+KEEP-TRAILING-BLANK non-nil the trailing blank lines are content, as they are
+in a JSON reply where the array, not a following header, delimits the block."
   (let ((content (nreverse (plist-get block :content)))
         (verb (plist-get block :verb))
         (from (plist-get block :from))
@@ -164,8 +169,9 @@ carrying only blank lines is therefore empty content and is accepted."
     (when (and to (< to from))
       (error "szum-patch: the range %d-%d at reply line %d ends before it starts"
              from to line))
-    (while (and content (string-blank-p (car (last content))))
-      (setq content (butlast content)))
+    (unless keep-trailing-blank
+      (while (and content (string-blank-p (car (last content))))
+        (setq content (butlast content))))
     (when (and (eq verb 'delete) content)
       (error "szum-patch: the delete at reply line %d carries content lines; delete takes none"
              line))
@@ -179,28 +185,175 @@ carrying only blank lines is therefore empty content and is accepted."
           :content content
           :line line)))
 
-(defun szum-patch--parse (reply)
-  "Return the delta blocks of REPLY in reply order, or signal on a bad reply.
+;;; JSON replies
 
-REPLY is normalised from CRLF, unwrapped from one optional Markdown fence and
-stripped of edge newlines only; spaces inside a content line stay.  Prose
-before the first header and after the end line is tolerated.  Every block must
-close at the mandatory \"@@ szum end\" line, and a structural line that is
-neither a header nor the end line refuses the reply."
-  (let* ((trimmed (szum-patch--strip-edge-newlines
-                   (replace-regexp-in-string "\r\n" "\n" (or reply ""))))
-         ;; Only a reply whose first line is a fence can be a whole-reply
-         ;; wrapper.  A fence later, inside a block, is code the block check
-         ;; must handle; `szum-patch--strip-fence' would call it ambiguous.
-         (text (if (and (car (split-string trimmed "\n"))
-                        (szum-patch--fence-like-run
-                         (car (split-string trimmed "\n"))))
-                   (szum-patch--strip-fence trimmed)
-                 trimmed))
-         (text (szum-patch--strip-edge-newlines text))
-         (lines (split-string text "\n")))
-    (when (string-empty-p text)
-      (error "szum-patch: the reply is empty or its Markdown fence is ambiguous"))
+(defconst szum-patch--json-structural-regexp "^@@ szum "
+  "Regexp matching a text edit header at the start of a line.
+A text content line follows its header, so the first match also tells a text
+reply from a JSON reply preceded by prose.")
+
+(defun szum-patch--json-reply-p (text)
+  "Return non-nil when TEXT should be parsed as a JSON reply.
+
+TEXT is JSON when its first `{' lies before the first text edit header, so
+prose may precede the object as it may precede a text header.  A `{' in the
+body of a text reply follows a header, so it never makes the reply JSON."
+  (let ((brace (string-match "{" text))
+        (structural (string-match szum-patch--json-structural-regexp text)))
+    (and brace
+         (or (null structural) (< brace structural)))))
+
+(defun szum-patch--json-error (format-string &rest args)
+  "Signal a malformed JSON reply described by FORMAT-STRING and ARGS."
+  (error "szum-patch: %s" (apply #'format format-string args)))
+
+(defun szum-patch--json-content (edit number)
+  "Return EDIT's content lines in order, or signal on a bad value.
+
+NUMBER is the edit's 1-based position for messages.  The canonical `lines' is
+an array of one string per line; an empty string is a blank line and is kept
+wherever it stands.  A single `content' string is accepted as grace, since
+some models emit it despite the grammar, and is split on newlines."
+  (let ((lines (alist-get 'lines edit))
+        (content (alist-get 'content edit)))
+    (cond
+     (lines
+      (unless (and (listp lines) (seq-every-p #'stringp lines))
+        (szum-patch--json-error
+         "edit %d: \"lines\" must be an array of strings" number))
+      (let ((index 0))
+        (dolist (line lines)
+          (setq index (1+ index))
+          (when (string-match-p "[\n\r]" line)
+            (szum-patch--json-error
+             "edit %d: \"lines\" entry %d contains a newline; write one string per line"
+             number index))))
+      lines)
+     ((stringp content)
+      (let ((content (replace-regexp-in-string "\r\n" "\n" content)))
+        (when (string-suffix-p "\n" content)
+          (setq content (substring content 0 -1)))
+        (unless (string-empty-p content)
+          (split-string content "\n"))))
+     (content
+      (szum-patch--json-error
+       "edit %d: \"lines\" must be an array of strings" number))
+     (t nil))))
+
+(defun szum-patch--json-edit-block (edit number)
+  "Return EDIT, the NUMBERth JSON edit, as a delta block, or signal.
+
+The block carries the same keys a text block does, so planning and application
+never see which form produced it.  Range and content validation is the shared
+`szum-patch--finish-block' checks, with its text-only trailing-blank trim off:
+a JSON array delimits its lines, so a trailing empty string is a real line."
+  (unless (and (listp edit) (consp (car edit)))
+    (szum-patch--json-error "edit %d is not a JSON object" number))
+  (let ((pin (alist-get 'pin edit))
+        (verb (alist-get 'verb edit))
+        (from (alist-get 'from edit))
+        (to (alist-get 'to edit)))
+    (unless (integerp pin)
+      (szum-patch--json-error "edit %d has no integer \"pin\"" number))
+    (unless (member verb '("replace" "insert" "delete"))
+      (szum-patch--json-error
+       "edit %d: \"verb\" must be replace, insert or delete, not %S"
+       number verb))
+    (unless (integerp from)
+      (szum-patch--json-error "edit %d has no integer \"from\"" number))
+    (unless (or (null to) (integerp to))
+      (szum-patch--json-error
+       "edit %d: \"to\" must be an integer or omitted" number))
+    ;; The parser collects content in reverse; `szum-patch--finish-block'
+    ;; reverses it back into reply order.
+    (szum-patch--finish-block
+     (list :pin pin
+           :verb (intern verb)
+           :from from
+           :to to
+           :content (reverse (szum-patch--json-content edit number))
+           :line number)
+     t)))
+
+(defun szum-patch--json-object-end (text start)
+  "Return the position just past the JSON object beginning at START in TEXT.
+Return nil when the object is not closed.  Braces and brackets inside a JSON
+string do not count, so framing the object by its matching brace never cuts a
+string short."
+  (let ((position start)
+        (depth 0)
+        (size (length text))
+        (escape nil)
+        (in-string nil)
+        (end nil))
+    (while (and (< position size) (null end))
+      (let ((char (aref text position)))
+        (cond
+         (escape (setq escape nil))
+         ((and in-string (eq char ?\\))
+          (setq escape t))
+         ((eq char ?\")
+          (setq in-string (not in-string)))
+         (in-string nil)
+         ((or (eq char ?{) (eq char ?\[))
+          (setq depth (1+ depth)))
+         ((or (eq char ?}) (eq char ?\]))
+          (setq depth (1- depth))
+          (when (zerop depth)
+            (setq end (1+ position))))))
+      (setq position (1+ position)))
+    end))
+
+(defun szum-patch--parse-json (text)
+  "Return the delta blocks of TEXT, a JSON reply, or signal.
+
+TEXT still carries any prose around the object and any Markdown fence, so
+parsing starts at its first `{'; prose after the object is ignored, exactly as
+the text path tolerates prose after its end line.  JSON is self-delimiting:
+there is no `@@ szum end' to require, and an object that is not closed is
+refused as truncated before the reader sees it."
+  (let* ((start (string-match "{" text))
+         (end (or (szum-patch--json-object-end text start)
+                  (error "szum-patch: the reply is JSON but does not parse: %s"
+                         "the object is not closed (the reply is truncated)")))
+         (value (condition-case err
+                    (szum-llm-parse-json-strict (substring text start end))
+                  (error
+                   (error "szum-patch: the reply is JSON but does not parse: %s"
+                          (error-message-string err))))))
+    (unless (and (listp value) (consp value)
+                 (symbolp (car (car value))))
+      (if (null value)
+          (error "szum-patch: the reply contains no edit blocks")
+        (szum-patch--json-error
+         "the reply must be an object with an \"edits\" array")))
+    (let ((edits (alist-get 'edits value)))
+      (unless edits
+        (error "szum-patch: the reply contains no edit blocks"))
+      (unless (listp edits)
+        (szum-patch--json-error "the \"edits\" value must be an array"))
+      (let ((number 0)
+            blocks)
+        (dolist (edit edits)
+          (setq number (1+ number))
+          (push (szum-patch--json-edit-block edit number) blocks))
+        (setq blocks (nreverse blocks))
+        (let ((number 0))
+          (dolist (block blocks)
+            (setq number (1+ number))
+            (plist-put block :number number)))
+        blocks))))
+
+;;; Parsing
+
+(defun szum-patch--parse-text (text)
+  "Return the delta blocks of TEXT, a line-addressed reply.
+TEXT has been CRLF-normalised, unwrapped from one optional Markdown fence and
+stripped of edge newlines.  Prose before the first header and after the end
+line is tolerated.  Every block must close at the mandatory \"@@ szum end\"
+line, and a structural line that is neither a header nor the end line refuses
+the reply."
+  (let ((lines (split-string text "\n")))
     (let ((blocks nil)
           (current nil)
           (state 'before)
@@ -253,6 +406,44 @@ neither a header nor the end line refuses the reply."
           (setq number (1+ number))
           (plist-put block :number number)))
       blocks)))
+
+(defun szum-patch--parse (reply)
+  "Return the delta blocks of REPLY in reply order, or signal on a bad reply.
+
+REPLY is normalised from CRLF, unwrapped from one optional Markdown fence and
+stripped of edge newlines only; spaces inside a content line stay.  A reply
+whose first `{' comes before its first text edit header is JSON and is read by
+`szum-patch--parse-json'; a reply that starts with `{' and does not parse is
+refused with that parse error.  When prose comes first, a valid text reply is
+still the fallback.  Both paths return the same block structure, so planning
+and application cannot tell them apart."
+  (let* ((trimmed (szum-patch--strip-edge-newlines
+                   (replace-regexp-in-string "\r\n" "\n" (or reply ""))))
+         ;; Only a reply whose first line is a fence can be a whole-reply
+         ;; wrapper.  A fence later, inside a block, is code the block check
+         ;; must handle; `szum-patch--strip-fence' would call it ambiguous.
+         (text (if (and (car (split-string trimmed "\n"))
+                        (szum-patch--fence-like-run
+                         (car (split-string trimmed "\n"))))
+                   (szum-patch--strip-fence trimmed)
+                 trimmed))
+         (text (szum-patch--strip-edge-newlines text)))
+    (when (string-empty-p text)
+      (error "szum-patch: the reply is empty or its Markdown fence is ambiguous"))
+    (if (not (szum-patch--json-reply-p text))
+        (szum-patch--parse-text text)
+      (condition-case json-error
+          (szum-patch--parse-json text)
+        (error
+         ;; A reply that starts with `{' is JSON for better or worse; its
+         ;; parse error is the one to report.  When prose came first, a valid
+         ;; text reply is still the fallback, so prose containing a brace does
+         ;; not hide a text protocol behind it.
+         (if (string-prefix-p "{" (string-trim-left text))
+             (signal (car json-error) (cdr json-error))
+           (condition-case nil
+               (szum-patch--parse-text text)
+             (error (signal (car json-error) (cdr json-error))))))))))
 
 (defun szum-patch--gutter-number (line)
   "Return the line number at the start of LINE's draft gutter, or nil."

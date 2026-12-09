@@ -127,10 +127,14 @@ budget is never applied.
 A model with reasoning has an ordered ladder (`minimal` … `max`) and a
 `:reasoning-highest` level: `max` on 13 rows, `high` on the three Gemini rows.
 `szum-text-deep` and instrument refine/consult request that highest level;
-`fill` and the text/comment commands request none. Anthropic rows receive
-adaptive `thinking` plus `output_config.effort`; OpenAI rows receive
-`reasoning_effort`. A model with no levels (the two DeepSeek rows) is rejected
-before any request where a level is required.
+`fill` requests `szum-instruments-fill-reasoning` (`max` by default) and the
+text/comment commands request none. Reasoning materially improves protocol
+compliance and materially increases cost per request: a `sol-6.2` fill at
+`max` measured roughly 0.7–1.0 per call. Anthropic rows receive adaptive
+`thinking` plus `output_config.effort`; OpenAI rows receive
+`reasoning_effort`. A model with no levels (the two DeepSeek rows) sends no
+reasoning for a fill and is rejected before any other request where a level
+is required.
 
 The deadline is `szum-llm-timeout` plus `szum-llm-timeout-per-ktoken` per 1000
 tokens of estimated input plus granted budget, capped by
@@ -194,10 +198,11 @@ that kind it only messages. An empty pinboard renders as `0 pins`.
 `refine`, `fill` and `consult` change no pins and may name several goals. They
 resolve the target before prompting and re-render the draft before sending.
 Without a prefix the target is the pin at point in the draft or a source
-buffer, else one chosen with completion; `C-u` names every goal pin, `C-u C-u`
-selects several. Every explicitly named fill goal must have a hole; `C-u`
+buffer, else one chosen with completion; `C-u` names every goal, `C-u C-u`
+selects several, and for `fill` either prefix also prompts for a reasoning
+level for that call. Every explicitly named fill goal must have a hole; `C-u`
 skips goals without one. `refine` and `consult` request the highest reasoning
-level; `fill` requests none.
+level; `fill` requests `szum-instruments-fill-reasoning`.
 
 ## Draft and reply protocol
 
@@ -208,33 +213,33 @@ is written `<k>|<text>`. `g` re-renders and `q` quits the window. The system
 prompt is one of three `defconst` constitutions — refine, fill, consult —
 chosen by the request; it is not customizable.
 
-A `refine` or `fill` reply is a sequence of edit blocks, closed by `@@ szum end`:
+A `refine` or `fill` reply is one JSON object:
 
-| Header | Meaning |
-| --- | --- |
-| `@@ szum pin <id> replace <first>-<last>` | Replace those lines |
-| `@@ szum pin <id> replace <line>` | Replace one line |
-| `@@ szum pin <id> insert <after>` | Insert after that line; `0` means before line 1 |
-| `@@ szum pin <id> delete <first>-<last>` | Delete those lines |
-
-The header carries `pin` exactly as the draft header does; the bare
-`@@ szum <id> …` form is also accepted as a fallback.
-
+```json
+{"edits": [{"pin": 4, "verb": "replace", "from": 3, "to": 4,
+            "lines": ["<line 3>", "<line 4>"]}]}
 ```
-@@ szum pin 4 replace 3-4
-<line 3>
-<line 4>
-@@ szum end
-```
+
+`edits` is an array of edits. `pin` names a goal fragment; `verb` is
+`replace`, `insert` or `delete`; `from` is the 1-based line and `to` closes a
+multi-line range and is omitted for a single line. `insert` puts its lines
+after `from`, where `0` means before line 1; `delete` carries no `lines` (or
+an empty array). `lines` is an array of strings, one per line: `""` is a blank
+line, and a string must not contain a newline. A Markdown fence around the
+object and prose around it are tolerated.
+
+The text form remains accepted as a fallback: an edit header
+`@@ szum pin <id> replace|insert|delete <line-or-range>`, the content lines,
+then a mandatory `@@ szum end`.
 
 Line numbers are 1-based within the pin, as sent. The whole reply is validated
 before any edit: a block on a read-only or unknown pin, a goal the request
-does not name, a line outside the fragment, an overlapping range, or a missing
-`@@ szum end` leaves every buffer untouched and shows the reply in
-`*szum-transform result*`. At apply time each edited goal's live text must
-equal its send-time snapshot, else the reply is stale; a fill may replace only
-a line that held a hole at send. A `consult` answer is not parsed and is shown
-in `*szum consult*`.
+does not name, a line outside the fragment, an overlapping range, malformed
+JSON, or a text reply without `@@ szum end` leaves every buffer untouched and
+shows the reply in `*szum-transform result*`. At apply time each edited goal's
+live text must equal its send-time snapshot, else the reply is stale; a fill
+may replace only a line that held a hole at send. A `consult` answer is not
+parsed and is shown in `*szum consult*`.
 
 ## Comment rewriting
 
@@ -324,6 +329,7 @@ extension; other text commands do not detect a language.
 | `szum-text-deep-constitution` | see `lisp/szum-text.el` | `szum-text-deep` prompt |
 | `szum-hole-tokens` | per-mode alist | Language placeholder tokens treated as holes |
 | `szum-instruments-whole-buffer-when-empty` | `nil` | Pin the whole buffer when there is no region and no `defun` |
+| `szum-instruments-fill-reasoning` | `"max"` | Reasoning level for `szum-fill`; nil requests none, a prefix argument prompts per call. Reasoning improves protocol compliance and raises cost |
 | `szum-draft-buffer-name` | `"*szum draft*"` | Draft buffer name |
 
 Faces:

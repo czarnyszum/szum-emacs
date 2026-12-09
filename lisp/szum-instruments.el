@@ -51,6 +51,17 @@ draft and every request much larger than the user intended."
   :type 'boolean
   :group 'szum-instruments)
 
+(defcustom szum-instruments-fill-reasoning "max"
+  "Reasoning level requested by `szum-fill'.
+A string must be a level the chosen model advertises; nil requests none.  A
+model that advertises no levels ignores this option.  A prefix argument to
+`szum-fill' prompts for a level for that call only.
+
+Reasoning materially improves protocol compliance and materially increases
+cost per request: a `sol-6.2' fill at `max' measured roughly 0.7-1.0 per call."
+  :type '(choice (const :tag "No reasoning" nil) string)
+  :group 'szum-instruments)
+
 ;;; Constitutions
 
 (defconst szum-instruments--draft-format
@@ -69,8 +80,8 @@ appears on goal fragments only and gives the fragment's line count, so n is
 the largest line a goal edit may address.  Everything between one header and
 the next is that fragment's text.
 
-Reply headers use the same shape, `@@ szum pin <id>`, with replace, insert or
-delete as the role; only the role word and what follows differ.
+Text reply headers use the same shape, `@@ szum pin <id>`, with replace,
+insert or delete as the role; only the role word and what follows differ.
 
 Context fragments are READ-ONLY: nothing in them may change.  Of the goal
 fragments, only the ones the instruction names are yours to edit; the rest
@@ -90,37 +101,31 @@ It states the draft title, the two fragment header forms, the read-only rule
 and the line gutter the model addresses.")
 
 (defconst szum-instruments--edit-grammar
-  "Answer with edit blocks only: no prose, no explanation, no Markdown
-fences.  Never repeat a line you are not changing.
+  "Answer with one JSON object only: no prose, no explanation, no Markdown
+fence.  Never repeat a line you are not changing.
 
-An edit block starts at column 0 with a header line:
+{\"edits\":[{\"pin\":2,\"verb\":\"replace\",\"from\":1,\"lines\":[\"new code\"]}]}
 
-@@ szum pin <id> replace <first>-<last>
-@@ szum pin <id> replace <line>
-@@ szum pin <id> insert <after>
-@@ szum pin <id> delete <first>-<last>
+\"edits\" is an array of edits.  Each edit names its goal as \"pin\" and a
+\"verb\": replace, insert or delete.  \"from\" is the 1-based line.  \"to\" ends a
+multi-line range; omit it for a single line.  insert puts its lines after
+\"from\", where 0 is before line 1 and n is at the end.  delete carries no
+\"lines\" (or an empty array).  replace and insert need at least one line.
 
-<id> is the goal fragment's number.  replace and delete remove lines
-<first>..<last> inclusive, or <line> alone.  insert puts its lines after
-<after>: 0 is before line 1 and n is at the end.  Write delete with no content
-lines to remove lines and leave nothing.
+\"lines\" is an array of strings, one string per line, written verbatim with no
+prefix, line numbers or bar.  An empty string \"\" is a real blank line, even
+the last one.  The old text form is accepted, not preferred: content lines
+follow an \"@@ szum pin <id> replace|insert|delete <line>\" header and a final
+\"@@ szum end\", and its trailing blank content lines separate the block from
+the next header and are not content.  Never put a newline inside a string; a
+leading \"+\", \"-\" or \" \" is part of the text.
 
-Every line up to the next header is content: the text to write, verbatim, with
-no prefix, line numbers or bar.  A leading \"+\", \"-\" or \" \" is part of the
-text, and so is a blank line inside the content.  Trailing blank lines separate
-the block from the next header and are not content.  replace and insert need
-at least one content line.
-
-Finish with the line
-
-@@ szum end
-
-A line starting \"@@ szum \" that is neither a header nor the end line, a line
-number outside the fragment, two overlapping ranges in one fragment, an unnamed
-fragment, a context fragment, or a missing \"@@ szum end\" makes the whole reply
-unusable: nothing is applied if any part is wrong."
+A line number outside the fragment, two overlapping ranges in one fragment,
+an unnamed fragment, a context fragment, or a malformed object makes the
+whole reply unusable: nothing is applied if any part is wrong."
   "Reply grammar for refine and fill, shared by both constitutions.
-It states the four header forms, the content rule and the mandatory end line.")
+It states the JSON object shape, the three verbs, the lines array, the empty
+line rule of each form and the accepted line-addressed fallback.")
 
 (defconst szum-instruments-refine-constitution
   (concat szum-instruments--draft-format
@@ -371,6 +376,19 @@ unlike buffer positions, stay valid while the prompt is open."
      (t
       (list (szum-instruments--target '(goal)))))))
 
+(defun szum-instruments--read-fill-reasoning (model)
+  "Prompt for a fill reasoning level supported by MODEL.
+Return `szum-instruments-fill-reasoning' without prompting when the model
+advertises no reasoning levels."
+  (let* ((spec (szum-llm-model-spec model))
+         (levels (szum-llm-reasoning-levels spec)))
+    (if levels
+        (completing-read "Fill reasoning level: " levels nil t nil nil
+                         (if (member szum-instruments-fill-reasoning levels)
+                             szum-instruments-fill-reasoning
+                           (szum-llm-reasoning-highest spec)))
+      szum-instruments-fill-reasoning)))
+
 (defun szum-instruments--refresh-draft ()
   "Render the live pins into the draft buffer and show it.
 
@@ -562,14 +580,15 @@ run the request after this."
               szum-draft--model model))
       (cons render draft))))
 
-(defun szum-instruments--run (request target model render)
+(defun szum-instruments--run (request target model render &optional reasoning)
   "Run REQUEST about goal pins TARGET through MODEL with RENDER installed.
 
-TARGET is a goal pin id or a list of them.  The current buffer must be the
-draft buffer, holding RENDER as its installed render.  Store the request, the
-target list and MODEL in the draft buffer-locals, then hand the task to
-`szum-transform-run'.  `refine' and `consult' request the model's highest
-reasoning level; `fill' requests none.
+TARGET is a goal pin id or a list of them.  REASONING is the fill reasoning
+level, or nil for none.  The current buffer must be the draft buffer, holding
+RENDER as its installed render.  Store the request, the target list and MODEL
+in the draft buffer-locals, then hand the task to `szum-transform-run'.
+`refine' and `consult' request the model's highest reasoning level; `fill'
+requests REASONING.
 
 The runner owns the pending state, the stale guard, the result buffer and
 cancellation, so this function neither checks nor clears them.  The draft is
@@ -583,7 +602,7 @@ the reply is applied later, when the draft is read-only again."
                 :body (szum-instruments--request-body request targets)))
          (spec (szum-llm-model-spec model))
          (spec (if (eq request 'fill)
-                   spec
+                   (szum-llm-with-reasoning spec reasoning)
                  (szum-llm-with-max-reasoning spec)))
          (spec (szum-llm-request-budget
                 spec (plist-get plan :user)
@@ -602,19 +621,20 @@ the reply is applied later, when the draft is read-only again."
              :apply (szum-instruments--apply-function request render
                                                       targets))))))
 
-(defun szum-instruments-send (request target model)
+(defun szum-instruments-send (request target model &optional reasoning)
   "Prepare and immediately send REQUEST about goal pins TARGET through MODEL.
 
 REQUEST is `refine', `fill' or `consult'; TARGET is a goal pin id or a list of
-them, and MODEL a model id from `szum-llm-models'.  This is the one-step form
-used by the interactive request commands, tests and programmatic callers:
-validate, render the draft, store the request, the target list and the model,
-then run the request in the draft buffer.
+them, MODEL a model id from `szum-llm-models', and REASONING the fill
+reasoning level or nil for none.  This is the one-step form used by the
+interactive request commands, tests and programmatic callers: validate,
+render the draft, store the request, the target list and the model, then run
+the request in the draft buffer.
 
 Return nil immediately: the reply arrives asynchronously."
   (let ((installed (szum-instruments--prepare request target model)))
     (with-current-buffer (cdr installed)
-      (szum-instruments--run request target model (car installed)))))
+      (szum-instruments--run request target model (car installed) reasoning))))
 
 ;;; Request commands
 
@@ -641,25 +661,33 @@ buffers, never to the files on disk; `undo' rejects it."
   (szum-instruments-send 'refine target model))
 
 ;;;###autoload
-(defun szum-fill (target model)
+(defun szum-fill (target model &optional reasoning)
   "Fill the holes of one or more goal pins, asking MODEL for edit blocks.
 
 TARGET is a goal pin id or a list of ids.  Every goal named explicitly must
-have a hole: otherwise the command signals a `user-error' naming the goal.  No
-reasoning level is requested.
+have a hole: otherwise the command signals a `user-error' naming the goal.
+REASONING is the level requested for this call; nil requests none, and the
+option `szum-instruments-fill-reasoning' supplies the default.  Reasoning
+materially improves protocol compliance and materially increases cost.
 
 Interactively the request names the pin at point, or a pin chosen with
 completion elsewhere, resolved before the model prompt; with a prefix
-argument it names every goal with a hole, skipping the others with a message;
-with two prefix arguments it names several goals selected with completion,
-each of which must have a hole.  The request does not change the draft, so the
-command validates the pinboard, renders the draft once more to include the
-latest pins, and sends at once.  The reply is applied to the goal buffers,
-never to the files on disk; `undo' rejects it."
+argument it also prompts for a reasoning level among the model's advertised
+levels, and names every goal with a hole, skipping the others with a message;
+with two prefix arguments it prompts for a level and names several goals
+selected with completion, each of which must have a hole.  The request does
+not change the draft, so the command validates the pinboard, renders the draft
+once more to include the latest pins, and sends at once.  The reply is applied
+to the goal buffers, never to the files on disk; `undo' rejects it."
   (interactive
-   (list (szum-instruments--read-targets 'fill)
-         (szum-llm-select-model)))
-  (szum-instruments-send 'fill target model))
+   (let* ((target (szum-instruments--read-targets 'fill))
+          (model (szum-llm-select-model))
+          (reasoning (if current-prefix-arg
+                         (szum-instruments--read-fill-reasoning model)
+                       szum-instruments-fill-reasoning)))
+     (list target model reasoning)))
+  (szum-instruments-send 'fill target model
+                         (or reasoning szum-instruments-fill-reasoning)))
 
 ;;;###autoload
 (defun szum-consult (target model)
@@ -710,10 +738,13 @@ while one runs."
     (unless model
       (user-error "szum-send: the draft has no stored model"))
     (with-current-buffer draft
-      (let ((installed (szum-instruments--prepare (car stored) (cdr stored)
-                                                   model)))
-        (szum-instruments--run (car stored) (cdr stored) model
-                               (car installed))))))
+      (let* ((request (car stored))
+             (reasoning (and (eq request 'fill)
+                             szum-instruments-fill-reasoning))
+             (installed (szum-instruments--prepare request (cdr stored)
+                                                    model)))
+        (szum-instruments--run request (cdr stored) model
+                               (car installed) reasoning)))))
 
 ;;; Bulk clearing
 
