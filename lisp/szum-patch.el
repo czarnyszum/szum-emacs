@@ -46,11 +46,13 @@
   :prefix "szum-patch-")
 
 (defconst szum-patch--header-regexp
-  "\\`@@ szum \\([0-9]+\\) \\(replace\\|insert\\|delete\\) \\([0-9]+\\)\\(?:-\\([0-9]+\\)\\)?[ \t]*\\'"
+  "\\`@@ szum \\(?:pin +\\)?\\([0-9]+\\) \\(replace\\|insert\\|delete\\) \\([0-9]+\\)\\(?:-\\([0-9]+\\)\\)?[ \t]*\\'"
   "Regexp matching a delta edit header.
 
 Group 1 is the pin id, group 2 the verb, group 3 line A and group 4 line B,
-nil when the header gives a single line.")
+nil when the header gives a single line.  The canonical reply header carries
+the `pin' keyword, exactly as the draft header does; the bare form without it
+is accepted as a fallback.")
 
 (defconst szum-patch--end-regexp "\\`@@ szum end[ \t]*\\'"
   "Regexp matching the mandatory end line of a delta reply.")
@@ -117,6 +119,11 @@ wrapper's delimiters."
               (mapconcat #'identity inner "\n"))))))))
 
 ;;; Delta grammar
+
+(defun szum-patch--error-not-header (number line)
+  "Signal E2 for LINE at reply line NUMBER, naming the expected shape."
+  (error "szum-patch: reply line %d is not an edit header (expected \"@@ szum pin <pin> replace|insert|delete <lines>\"): %S"
+         number line))
 
 (defun szum-patch--header (line)
   "Return the header plist of LINE, or nil when LINE is not an edit header."
@@ -209,8 +216,7 @@ neither a header nor the end line refuses the reply."
                    line-number))
            ((szum-patch--end-line-p line) nil)
            ((string-prefix-p szum-patch--structural-prefix line)
-            (error "szum-patch: reply line %d is not an edit header: %S"
-                   line-number line))))
+            (szum-patch--error-not-header line-number line))))
          ((eq state 'before)
           (let ((header (szum-patch--header line)))
             (cond
@@ -220,8 +226,7 @@ neither a header nor the end line refuses the reply."
              ((szum-patch--end-line-p line)
               (setq ended t))
              ((string-prefix-p szum-patch--structural-prefix line)
-              (error "szum-patch: reply line %d is not an edit header: %S"
-                     line-number line)))))
+              (szum-patch--error-not-header line-number line)))))
          (t
           (let ((header (szum-patch--header line)))
             (cond
@@ -234,8 +239,7 @@ neither a header nor the end line refuses the reply."
                     state 'ended
                     ended t))
              ((string-prefix-p szum-patch--structural-prefix line)
-              (error "szum-patch: reply line %d is not an edit header: %S"
-                     line-number line))
+              (szum-patch--error-not-header line-number line))
              (t
               (plist-put current :content
                          (cons line (plist-get current :content)))))))))

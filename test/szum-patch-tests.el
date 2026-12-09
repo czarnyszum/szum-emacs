@@ -69,64 +69,68 @@ PINS is a list of (KIND BEG END); nil BEG and END pin the whole file.  Return
 (defconst szum-patch-tests--delta-cases
   '((replace-single
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 replace 2\nTWO\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 replace 2\nTWO\n@@ szum end\n" (1) nil
      "1\nTWO\n3\n4\n")
     (insert-before
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 insert 0\nZERO\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 insert 0\nZERO\n@@ szum end\n" (1) nil
      "ZERO\n1\n2\n3\n4\n")
     (insert-after
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 insert 2\nMID\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 insert 2\nMID\n@@ szum end\n" (1) nil
      "1\n2\nMID\n3\n4\n")
     (insert-append
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 insert 4\nFIVE\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 insert 4\nFIVE\n@@ szum end\n" (1) nil
      "1\n2\n3\n4\nFIVE\n")
     (delete-range
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 delete 2-3\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 delete 2-3\n@@ szum end\n" (1) nil
      "1\n4\n")
     (range-bounds
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 replace 3-5\nX\n@@ szum end\n" (1)
+     "@@ szum pin 1 replace 3-5\nX\n@@ szum end\n" (1)
      "addresses line 3-5 of pin 1 (goal).*has 4 lines"
      "1\n2\n3\n4\n")
     (overlap
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 replace 2-3\nX\nY\n@@ szum 1 delete 3\n@@ szum end\n" (1)
+     "@@ szum pin 1 replace 2-3\nX\nY\n@@ szum pin 1 delete 3\n@@ szum end\n" (1)
      "overlaps the edit at reply line 1 for pin 1"
      "1\n2\n3\n4\n")
     (context-pin
      "CONTEXT\nGOAL\n" ((context 1 8) (goal 9 13))
-     "@@ szum 1 replace 1\nX\n@@ szum end\n" (2)
+     "@@ szum pin 1 replace 1\nX\n@@ szum end\n" (2)
      "edits pin 1 (context), which is context and read-only"
      "CONTEXT\nGOAL\n")
     (missing-end
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 replace 2\nX\n" (1)
+     "@@ szum pin 1 replace 2\nX\n" (1)
      "does not end with the line"
      "1\n2\n3\n4\n")
     (gutter-echo
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 replace 2-3\n2|X\n3|Y\n@@ szum end\n" (1)
+     "@@ szum pin 1 replace 2-3\n2|X\n3|Y\n@@ szum end\n" (1)
      "repeats the draft.s line numbers"
      "1\n2\n3\n4\n")
     (table-false-positive
      "1\n2\n3\n4\n" ((goal nil nil))
-     "@@ szum 1 replace 2-3\n| a | b |\n| c | d |\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 replace 2-3\n| a | b |\n| c | d |\n@@ szum end\n" (1) nil
      "1\n| a | b |\n| c | d |\n4\n")
     (batch-longer-earlier
      "1\n2\n3\n4\n5\n" ((goal nil nil))
-     "@@ szum 1 replace 2-3\ntwo-a\ntwo-b\ntwo-c\n@@ szum 1 replace 4\nfour\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 replace 2-3\ntwo-a\ntwo-b\ntwo-c\n@@ szum pin 1 replace 4\nfour\n@@ szum end\n" (1) nil
      "1\ntwo-a\ntwo-b\ntwo-c\nfour\n5\n")
+    (bare-fallback
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "@@ szum 1 replace 2\nTWO\n@@ szum end\n" (1) nil
+     "1\nTWO\n3\n4\n")
     (replace-last-no-terminator
      "1\n2\n3" ((goal nil nil))
-     "@@ szum 1 replace 3\nTHREE\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 replace 3\nTHREE\n@@ szum end\n" (1) nil
      "1\n2\nTHREE")
     (delete-last
      "1\n2\n3\n" ((goal nil nil))
-     "@@ szum 1 delete 3\n@@ szum end\n" (1) nil
+     "@@ szum pin 1 delete 3\n@@ szum end\n" (1) nil
      "1\n2\n")))
 
 (ert-deftest szum-patch-tests-delta-applier-table ()

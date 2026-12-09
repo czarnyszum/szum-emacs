@@ -58,44 +58,47 @@ draft and every request much larger than the user intended."
 carries a draft: the fragments the user pinned, then one instruction.
 
 The draft begins with one line starting \";; szum draft\"; it is not a fragment.
-Each pinned fragment begins with a header line of exactly one of these forms:
+Each pinned fragment begins with one of these header lines:
 
 @@ szum pin <id> context <file>:<a>-<b>
 @@ szum pin <id> goal <file>:<a>-<b> (<n> lines)
 
 <id> is a positive integer and <kind> is context or goal.  <file>:<a>-<b> locates
-the fragment in its file; those are file line numbers and you never write
-them.  (<n> lines) appears on goal fragments only and gives the fragment's
-line count, so n is the largest line a goal edit may address.  Everything
-between one header and the next is that fragment's text.
+the fragment in its file; you never write file line numbers.  (<n> lines)
+appears on goal fragments only and gives the fragment's line count, so n is
+the largest line a goal edit may address.  Everything between one header and
+the next is that fragment's text.
+
+Reply headers use the same shape, `@@ szum pin <id>`, with replace, insert or
+delete as the role; only the role word and what follows differ.
 
 Context fragments are READ-ONLY: nothing in them may change.  Of the goal
 fragments, only the ones the instruction names are yours to edit; the rest
-are read-only for this request.
+are read-only.
 
-Every line of a goal fragment is preceded by its line number and a bar:
+Every goal-fragment line is preceded by its number and a bar:
 
 1|(defun parse-header (s)
 2|  \"Return the header length of S.\")
 
 The number and bar are the draft's numbering, not the text; never copy them.
-Line numbers are 1-based within the fragment, run without gaps, and count blank
-lines.  They address the draft as you received it, even where your edit shifts
-a later line."
+Line numbers are 1-based within the fragment, without gaps, and count blank
+lines.  They address the draft as sent, even where your edit shifts a later
+line."
   "Format of the request draft, shared by every constitution.
 It states the draft title, the two fragment header forms, the read-only rule
 and the line gutter the model addresses.")
 
 (defconst szum-instruments--edit-grammar
-  "Answer with edit blocks and nothing else: no prose, no explanation, no Markdown
+  "Answer with edit blocks only: no prose, no explanation, no Markdown
 fences.  Never repeat a line you are not changing.
 
-An edit block starts at column 0 with one header line:
+An edit block starts at column 0 with a header line:
 
-@@ szum <id> replace <first>-<last>
-@@ szum <id> replace <line>
-@@ szum <id> insert <after>
-@@ szum <id> delete <first>-<last>
+@@ szum pin <id> replace <first>-<last>
+@@ szum pin <id> replace <line>
+@@ szum pin <id> insert <after>
+@@ szum pin <id> delete <first>-<last>
 
 <id> is the goal fragment's number.  replace and delete remove lines
 <first>..<last> inclusive, or <line> alone.  insert puts its lines after
@@ -103,12 +106,12 @@ An edit block starts at column 0 with one header line:
 lines to remove lines and leave nothing.
 
 Every line up to the next header is content: the text to write, verbatim, with
-no prefix, no line numbers and no bar.  A leading \"+\", \"-\" or \" \" is part of the
+no prefix, line numbers or bar.  A leading \"+\", \"-\" or \" \" is part of the
 text, and so is a blank line inside the content.  Trailing blank lines separate
 the block from the next header and are not content.  replace and insert need
 at least one content line.
 
-Finish the reply with the line
+Finish with the line
 
 @@ szum end
 

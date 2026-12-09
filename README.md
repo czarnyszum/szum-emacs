@@ -212,13 +212,16 @@ A `refine` or `fill` reply is a sequence of edit blocks, closed by `@@ szum end`
 
 | Header | Meaning |
 | --- | --- |
-| `@@ szum <id> replace <first>-<last>` | Replace those lines |
-| `@@ szum <id> replace <line>` | Replace one line |
-| `@@ szum <id> insert <after>` | Insert after that line; `0` means before line 1 |
-| `@@ szum <id> delete <first>-<last>` | Delete those lines |
+| `@@ szum pin <id> replace <first>-<last>` | Replace those lines |
+| `@@ szum pin <id> replace <line>` | Replace one line |
+| `@@ szum pin <id> insert <after>` | Insert after that line; `0` means before line 1 |
+| `@@ szum pin <id> delete <first>-<last>` | Delete those lines |
+
+The header carries `pin` exactly as the draft header does; the bare
+`@@ szum <id> …` form is also accepted as a fallback.
 
 ```
-@@ szum 4 replace 3-4
+@@ szum pin 4 replace 3-4
 <line 3>
 <line 4>
 @@ szum end
