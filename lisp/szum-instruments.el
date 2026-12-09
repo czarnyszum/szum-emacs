@@ -400,22 +400,43 @@ when none of those gives a fragment."
   "Pin the fragment at point as a KIND pin and return the pin.
 
 The draft buffer is generated, so pinning from it is refused; the fragment
-belongs to a buffer visiting a file.  A fragment taken from an active region
-consumes it and deselects the mark, like any other region-consuming command;
-a `defun' taken at point had no region to clear."
+belongs to a buffer visiting a file.  With no active region, a point inside an
+existing pin converts that pin to KIND in place, preserving its id and span.
+A fragment taken from an active region consumes it and deselects the mark,
+like any other region-consuming command; a `defun' taken at point had no
+region to clear."
   (when (derived-mode-p 'szum-draft-mode)
     (user-error
      "szum-instruments: the draft is generated; pin the fragment in its source buffer"))
   (unless (buffer-file-name)
     (user-error "szum-instruments: the buffer is not visiting a file"))
   (let* ((region-p (use-region-p))
-         (bounds (szum-instruments--fragment-bounds))
-         (pin (szum-pinboard-add kind (car bounds) (cdr bounds))))
-    (when region-p
-      (deactivate-mark))
-    (szum-instruments--refresh-draft)
-    (message "szum-instruments: added %s pin %d" kind (szum-pin-id pin))
-    pin))
+         (pin (and (not region-p) (szum-pinboard-at (point)))))
+    (cond
+     (region-p
+      (let* ((bounds (szum-instruments--fragment-bounds))
+             (new (szum-pinboard-add kind (car bounds) (cdr bounds))))
+        (deactivate-mark)
+        (szum-instruments--refresh-draft)
+        (message "szum-instruments: added %s pin %d" kind (szum-pin-id new))
+        new))
+     (pin
+      (if (eq (szum-pin-kind pin) kind)
+          (progn
+            (message "szum-instruments: pin %d (%s) is already a %s"
+                     (szum-pin-id pin) kind kind)
+            pin)
+        (let ((old (szum-pin-kind pin)))
+          (szum-pinboard-set-kind pin kind)
+          (message "szum-instruments: converted pin %d from %s to %s"
+                   (szum-pin-id pin) old kind)
+          pin)))
+     (t
+      (let* ((bounds (szum-instruments--fragment-bounds))
+             (new (szum-pinboard-add kind (car bounds) (cdr bounds))))
+        (szum-instruments--refresh-draft)
+        (message "szum-instruments: added %s pin %d" kind (szum-pin-id new))
+        new)))))
 
 ;;; Pinning commands
 
@@ -423,9 +444,10 @@ a `defun' taken at point had no region to clear."
 (defun szum-goal ()
   "Insert the fragment at point into the pinboard as a goal.
 
-The goal is the code the LLM may change.  The active region is used when
-there is one, otherwise the `defun' at point, otherwise the whole buffer when
-`szum-instruments-whole-buffer-when-empty' is non-nil."
+The goal is the code the LLM may change.  With no active region and point
+inside a pin, convert that pin to a goal in place.  Otherwise the active
+region is used when there is one, otherwise the `defun' at point, otherwise
+the whole buffer when `szum-instruments-whole-buffer-when-empty' is non-nil."
   (interactive)
   (szum-instruments--pin-fragment 'goal))
 
@@ -434,8 +456,9 @@ there is one, otherwise the `defun' at point, otherwise the whole buffer when
   "Pin the fragment at point as read-only request context.
 
 Context fragments are sent with every request and never changed by the model.
-The active region is used when there is one, otherwise the `defun' at point,
-otherwise the whole buffer when
+With no active region and point inside a pin, convert that pin to context in
+place.  Otherwise the active region is used when there is one, otherwise the
+`defun' at point, otherwise the whole buffer when
 `szum-instruments-whole-buffer-when-empty' is non-nil."
   (interactive)
   (szum-instruments--pin-fragment 'context))

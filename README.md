@@ -149,8 +149,8 @@ tokens of estimated input plus granted budget, capped by
 | `M-x szum-text-deep` | Rewrite and expand the text to about 1.5x, at the highest reasoning level |
 | `M-x szum-comments` | Rewrite the comments of the whole buffer |
 | `M-x szum-comments-region` | Rewrite the comments of the region |
-| `M-x szum-goal` | Pin the fragment at point as a goal |
-| `M-x szum-pin` | Pin the fragment at point as read-only context |
+| `M-x szum-goal` | Pin the fragment at point as a goal, or convert the pin at point to a goal |
+| `M-x szum-pin` | Pin the fragment at point as read-only context, or convert the pin at point to context |
 | `M-x szum-unpin` | Remove a pin of either kind |
 | `M-x szum-refine` | Decompose one or more goals into subgoals; unimplemented bodies become holes |
 | `M-x szum-fill` | Fill the holes of one or more goals with code |
@@ -189,8 +189,10 @@ the goal. Pinning an overlapping or touching region is refused.
 
 The pinboard subsystem has eight commands, all listed above. The pinning
 commands take the active region, else the `defun` at point, else the whole
-buffer when `szum-instruments-whole-buffer-when-empty` is non-nil. They render the draft
-and show it; every pinboard change refreshes it.
+buffer when `szum-instruments-whole-buffer-when-empty` is non-nil. With no
+active region and point inside a pin, they convert that pin's kind in place,
+preserving its id and span; converting to its current kind only messages.
+They render the draft and show it; every pinboard change refreshes it.
 
 `szum-clear` asks for a kind (`goal`, `context` or `all`), requests
 confirmation, reports the count and shows the refreshed draft; with none of

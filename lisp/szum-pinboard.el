@@ -29,6 +29,8 @@
 (require 'cl-lib)
 (require 'subr-x)
 
+(declare-function szum-draft-refresh "szum-draft")
+
 (defgroup szum-pinboard nil
   "Pin fragments of a buffer for LLM requests."
   :group 'tools)
@@ -36,7 +38,7 @@
 (cl-defstruct (szum-pin (:constructor szum-pin--create) (:copier nil))
   "A pinned span of a file-visiting buffer, alive for this session only."
   (id nil :read-only t)       ; positive integer, never reused
-  (kind nil :read-only t)     ; `context' or `goal'
+  (kind nil)                  ; `context' or `goal'; converted in place
   (overlay nil :read-only t)) ; the only position state
 
 (defvar szum-pinboard--pins nil
@@ -212,6 +214,24 @@ nor touch another pin (I3).  Nothing is written to disk."
       (setq szum-pinboard--next-id (1+ id))
       (setq szum-pinboard--pins (append szum-pinboard--pins (list pin)))
       pin)))
+
+(defun szum-pinboard-set-kind (pin kind)
+  "Set PIN's kind to KIND, preserving its buffer, span, overlay and id.
+KIND is `goal' or `context'.  Re-apply the overlay face and help text, then
+re-render the draft when one is already shown: the draft groups context before
+goals, so patching its text in place would leave the pin in the wrong group."
+  (unless (memq kind '(goal context))
+    (user-error "szum-pinboard: unknown pin kind %s" kind))
+  (setf (szum-pin-kind pin) kind)
+  (let ((overlay (szum-pin-overlay pin)))
+    (when (overlayp overlay)
+      (overlay-put overlay 'face
+                   (if (eq kind 'goal) 'szum-pin-goal 'szum-pin-context))
+      (overlay-put overlay 'help-echo
+                   (format "szum pin %d (%s)" (szum-pin-id pin) kind))))
+  (when (fboundp 'szum-draft-refresh)
+    (szum-draft-refresh))
+  pin)
 
 (defun szum-pinboard-remove (pin)
   "Remove PIN, deleting its overlay, and return it."

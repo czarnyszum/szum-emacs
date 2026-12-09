@@ -423,6 +423,55 @@ send returns first and the reply is applied afterwards."
                    (szum-transform-cancel))))))
         (set-buffer-modified-p nil)))))
 
+(ert-deftest szum-instruments-test-pin-conversion-round-trip ()
+  ;; Invoked inside a pin without a region, `szum-pin' and `szum-goal'
+  ;; convert its kind in place: id, span and overlay stay, the face follows,
+  ;; the draft regroups, and converting to the current kind is a quiet no-op.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "GOAL one\n(provide 'one)\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (szum-test-activate-region
+             (car (szum-instruments-tests--line-bounds 1))
+             (cdr (szum-instruments-tests--line-bounds 1)))
+            (call-interactively #'szum-goal)
+            (let* ((pin (car (szum-pinboard-goals)))
+                   (id (szum-pin-id pin))
+                   (start (szum-pin-start pin))
+                   (end (szum-pin-end pin))
+                   (overlay (szum-pin-overlay pin))
+                   (draft (szum-instruments-tests--draft)))
+              (goto-char start)
+              (call-interactively #'szum-pin)
+              (should (equal (szum-pin-id (szum-pinboard-find id)) id))
+              (should (eq (szum-pin-kind (szum-pinboard-find id)) 'context))
+              (should (= start (szum-pin-start (szum-pinboard-find id))))
+              (should (= end (szum-pin-end (szum-pinboard-find id))))
+              (should (eq overlay (szum-pin-overlay (szum-pinboard-find id))))
+              (should (eq (get-char-property start 'face) 'szum-pin-context))
+              (should-not (szum-pinboard-goals))
+              (with-current-buffer draft
+                (should (string-match-p "@@ szum pin 1 context"
+                                        (buffer-string)))
+                (should-not (string-match-p "@@ szum pin 1 goal"
+                                            (buffer-string))))
+              (let ((tick (with-current-buffer draft
+                            (buffer-chars-modified-tick))))
+                (szum-test-with-messages
+                  (call-interactively #'szum-pin)
+                  (should (string-match-p "pin 1 (context) is already a context"
+                                          szum-test-last-message)))
+                (should (= tick (with-current-buffer draft
+                                  (buffer-chars-modified-tick)))))
+              (call-interactively #'szum-goal)
+              (should (eq (szum-pin-kind (szum-pinboard-find id)) 'goal))
+              (should (memq id (mapcar #'szum-pin-id (szum-pinboard-goals))))
+              (should (equal (let ((current-prefix-arg '(4)))
+                               (szum-instruments--read-targets 'refine))
+                             (list id)))))
+        (set-buffer-modified-p nil)))))
+
 ;;; Holes
 
 (ert-deftest szum-instruments-test-hole-detection ()

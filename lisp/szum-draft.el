@@ -225,6 +225,14 @@ no characters, so they do not move the recorded tick."
     (goto-char (min position (point-max)))
     (setf (szum-draft-render-tick render) (buffer-chars-modified-tick))))
 
+(defun szum-draft-refresh ()
+  "Re-render and show the draft buffer when one already exists.
+Do nothing when no draft has been created, so a pin change cannot create one."
+  (let ((buffer (get-buffer szum-draft-buffer-name)))
+    (when (and buffer
+               (buffer-local-value 'szum-draft--render buffer))
+      (szum-draft-show))))
+
 ;;;###autoload
 (defun szum-draft-show ()
   "Render the live pins into the draft buffer and display it.
