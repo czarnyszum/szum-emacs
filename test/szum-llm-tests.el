@@ -13,7 +13,7 @@
 (require 'szum-llm)
 (require 'szum-llm-credentials)
 
-(defconst szum-llm-tests--anthropic (szum-llm-model-spec "deepseek-v4-pro"))
+(defconst szum-llm-tests--anthropic (szum-llm-model-spec "deepseek-flash"))
 (defconst szum-llm-tests--openai (szum-llm-model-spec "qwen4-max"))
 
 (ert-deftest szum-llm-test-endpoint-anthropic ()
@@ -39,7 +39,7 @@
   (let* ((payload (szum-llm-build-payload szum-llm-tests--anthropic "SYS" "TEXT"))
          (json (szum-llm-parse-json (json-encode payload)))
          (messages (alist-get 'messages json)))
-    (should (equal (alist-get 'model json) "deepseek-v4-pro"))
+    (should (equal (alist-get 'model json) "deepseek-flash"))
     (should (equal (alist-get 'system json) "SYS"))
     (should (= (length messages) 1))
     (should (equal (alist-get 'role (car messages)) "user"))
@@ -63,7 +63,7 @@
     (should-not (alist-get 'max_tokens json))))
 
 (ert-deftest szum-llm-test-payload-cap-field-per-provider ()
-  (dolist (id '("kimi-k3" "opus-5.5" "deepseek-v4-pro"))
+  (dolist (id '("kimi-k3" "opus-5.5" "deepseek-flash"))
     (let ((json (szum-llm-parse-json
                  (json-encode (szum-llm-build-payload
                                (szum-llm-model-spec id) "SYS" "TEXT")))))
@@ -242,7 +242,7 @@ STOP nil means the response reports no stop reason."
     (should-not (plist-get result :truncated))))
 
 (ert-deftest szum-llm-test-catalog-size ()
-  (should (= 16 (length szum-llm-catalog))))
+  (should (= 14 (length szum-llm-catalog))))
 
 (ert-deftest szum-llm-test-catalog-schema ()
   (dolist (row szum-llm-catalog)
@@ -289,9 +289,9 @@ STOP nil means the response reports no stop reason."
   ;; resolved from: the last cdr of the plist used to be shared with
   ;; `szum-llm-providers', so a destructive plist-put leaked into every later
   ;; spec.
-  (let ((spec (szum-llm-model-spec "deepseek-v4-pro")))
+  (let ((spec (szum-llm-model-spec "deepseek-flash")))
     (plist-put spec :reasoning "max")
-    (should-not (plist-get (szum-llm-model-spec "deepseek-v4-pro") :reasoning))
+    (should-not (plist-get (szum-llm-model-spec "deepseek-flash") :reasoning))
     (should-not (plist-get (szum-llm-model-spec "opus-5.5") :reasoning))))
 
 (ert-deftest szum-llm-test-routerai-anthropic-endpoint ()
@@ -340,7 +340,7 @@ STOP nil means the response reports no stop reason."
       (should-not (alist-get 'output_config json)))))
 
 (ert-deftest szum-llm-test-payload-without-reasoning ()
-  (dolist (id '("opus-5.5" "deepseek-v4-pro"))
+  (dolist (id '("opus-5.5" "deepseek-flash"))
     (let* ((spec (szum-llm-model-spec id))
            (json (szum-llm-parse-json
                   (json-encode (szum-llm-build-payload spec "SYS" "TEXT")))))
@@ -392,7 +392,7 @@ STOP nil means the response reports no stop reason."
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (&rest _) (setq called t) "max")))
           (should-not (szum-llm-select-reasoning
-                       (szum-llm-model-spec "deepseek-v4-pro") t))
+                       (szum-llm-model-spec "deepseek-flash") t))
           (should-not called))))))
 
 (ert-deftest szum-llm-test-with-max-reasoning-retired ()
@@ -406,7 +406,7 @@ STOP nil means the response reports no stop reason."
                   :type 'user-error)))
 
 (ert-deftest szum-llm-test-legacy-model-spec ()
-  (let* ((spec (szum-llm-model-spec "deepseek-v4-pro"))
+  (let* ((spec (szum-llm-model-spec "deepseek-flash"))
          (json (szum-llm-parse-json
                 (json-encode (szum-llm-build-payload spec "SYS" "TEXT")))))
     (should-not (szum-llm-reasoning-levels spec))
@@ -467,7 +467,7 @@ STOP nil means the response reports no stop reason."
     (should (= (szum-llm-output-ceiling spec) 200000))
     (should (= (szum-llm-granted-tokens spec) 5000)))
   ;; A legacy row: the configured budget doubles as the ceiling.
-  (let ((spec (szum-llm-model-spec "deepseek-v4-pro")))
+  (let ((spec (szum-llm-model-spec "deepseek-flash")))
     (should (= (szum-llm-output-ceiling spec) 16384))
     (should (= (szum-llm-granted-tokens spec) 16384)))
   ;; Nothing advertised at all: the single default is the last resort.
@@ -516,7 +516,7 @@ STOP nil means the response reports no stop reason."
                 (szum-llm-model-spec (car case)))
                (cdr case))))
   ;; A legacy row without :max-output-tokens: :max-tokens is the ceiling.
-  (should (= (szum-llm-output-ceiling (szum-llm-model-spec "deepseek-v4-pro"))
+  (should (= (szum-llm-output-ceiling (szum-llm-model-spec "deepseek-flash"))
              16384))
   ;; A model added by hand keeps whatever ceiling it declares.
   (let ((szum-llm-models
@@ -558,7 +558,7 @@ STOP nil means the response reports no stop reason."
     (should (= (alist-get 'max_tokens json) 200000)))
   ;; A legacy row whose :max-tokens is its only ceiling still gets all 16384.
   (let ((deepseek (szum-llm-request-budget
-                   (szum-llm-model-spec "deepseek-v4-pro") "text" 1.0 "SYS")))
+                   (szum-llm-model-spec "deepseek-flash") "text" 1.0 "SYS")))
     (should (= (plist-get deepseek :max-tokens) 16384))))
 
 (ert-deftest szum-llm-test-request-budget-huge-ceiling ()
@@ -569,7 +569,7 @@ STOP nil means the response reports no stop reason."
                450000))))
 
 (ert-deftest szum-llm-test-request-budget-legacy-model ()
-  (let* ((spec (szum-llm-model-spec "deepseek-v4-pro"))
+  (let* ((spec (szum-llm-model-spec "deepseek-flash"))
          (adjusted (szum-llm-request-budget spec "TEXT" 1.0)))
     (should (= (plist-get adjusted :max-tokens) 16384))
     (should (equal (plist-get adjusted :max-tokens)
@@ -645,7 +645,7 @@ STOP nil means the response reports no stop reason."
                                    (list :max-tokens 400000)))))
 
 (ert-deftest szum-llm-test-timeout-reaches-transport ()
-  (let* ((spec (szum-llm-model-spec "deepseek-v4-pro"))
+  (let* ((spec (szum-llm-model-spec "deepseek-flash"))
          (text (make-string 2000 ?x))
          (system "SYS")
          (seen nil)

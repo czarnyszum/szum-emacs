@@ -36,6 +36,14 @@ ceiling; `szum-llm--max-tokens-overrides' carries the same cap at runtime.")
   '(("Qwen" . "qwen4-max"))
   "Selection ids that must stay stable across regenerations.")
 
+(defconst szum-generate--excluded-slugs
+  '("deepseek-v4-pro" "sol-pro-6.2" "astra-pro-6.2")
+  "Selection ids never emitted into `szum-llm-catalog'.
+
+The comparison is on the exact id, never a prefix.  The list covers all three
+ids, the generated rows and the formerly hand-written one, so one place records
+the whole removal and regeneration cannot restore any of them.")
+
 (defun szum-generate--provider (provider protocol)
   "Map catalog PROVIDER and PROTOCOL to a `szum-llm-providers' id."
   (unless (member protocol '("openai" "anthropic"))
@@ -67,6 +75,14 @@ with \"anthropic/claude-opus-5.5\" becomes \"opus-5.5\"."
           (if (string-match "\\([0-9]+\\(?:\\.[0-9]+\\)*\\)" id)
               (concat base "-" (match-string 1 id))
             base)))))
+
+(defun szum-generate--selected-models (models)
+  "Return MODELS without the excluded selection ids."
+  (seq-remove (lambda (model)
+                (member (szum-generate--slug (alist-get 'row model)
+                                             (alist-get 'id model))
+                        szum-generate--excluded-slugs))
+              models))
 
 (defun szum-generate--wire-id (provider id)
   "Return the id sent to PROVIDER for catalog model ID.
@@ -113,7 +129,7 @@ The Moonshot route takes the bare Kimi ids, not the catalog's
 
 (defun szum-generate--render (catalog)
   "Render the whole `szum-llm-catalog' file for CATALOG."
-  (let ((models (alist-get 'models catalog)))
+  (let ((models (szum-generate--selected-models (alist-get 'models catalog))))
     (concat
      ";;; szum-llm-catalog.el --- Model rows from the szum-dsh catalog"
      "  -*- lexical-binding: t; -*-\n"
@@ -241,7 +257,10 @@ row."
           (when (file-exists-p temp)
             (delete-file temp)))
         (message "Wrote %s (%d models) from %s"
-                 output (length (alist-get 'models catalog)) catalog-path)))))
+                 output
+                 (length (szum-generate--selected-models
+                          (alist-get 'models catalog)))
+                 catalog-path)))))
 
 (szum-generate--main)
 

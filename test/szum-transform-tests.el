@@ -16,7 +16,7 @@
 
 (defun szum-transform-tests--spec ()
   "Return a resolved spec for a legacy-format test model."
-  (szum-llm-model-spec "deepseek-v4-pro"))
+  (szum-llm-model-spec "deepseek-flash"))
 
 (defun szum-transform-tests--body (reply &optional stop)
   "Return an Anthropic Messages response body carrying REPLY and STOP."

@@ -71,12 +71,12 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("The cat sat.\n"))
-     (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text "deepseek-v4-pro" nil)))
+     (szum-text-tests--with-prompts "deepseek-flash" nil
+       (szum-text "deepseek-flash" nil)))
     (should (equal (buffer-string) "The cat sat.\n"))
     (should-not szum-transform--pending)
     (let ((request (szum-text-tests--first-request)))
-      (should (equal (szum-test-request-field 'model) "deepseek-v4-pro"))
+      (should (equal (szum-test-request-field 'model) "deepseek-flash"))
       (should (equal (szum-text-tests--system request) szum-text-constitution))
       (should (equal (szum-text-tests--user request) "teh cat\nsat"))
       ;; The response cap is always present, even for a legacy row.
@@ -94,8 +94,8 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-test-activate-region 8 16)
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("good text"))
-     (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text "deepseek-v4-pro" nil)))
+     (szum-text-tests--with-prompts "deepseek-flash" nil
+       (szum-text "deepseek-flash" nil)))
     (should (equal (buffer-string) "PREFIX good text SUFFIX"))
     (should (equal (szum-text-tests--user (szum-text-tests--first-request))
                    "bad text"))
@@ -107,8 +107,8 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-test-activate-region 6 12)
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("world"))
-     (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text "deepseek-v4-pro" nil)))
+     (szum-text-tests--with-prompts "deepseek-flash" nil
+       (szum-text "deepseek-flash" nil)))
     ;; The seeded span " world" keeps its space; the prompt itself sent
     ;; "world", because the body is trimmed before it is sent.
     (should (equal (buffer-string) "Hello world."))
@@ -121,8 +121,8 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("Hello, world."))
-     (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text "deepseek-v4-pro" nil)))
+     (szum-text-tests--with-prompts "deepseek-flash" nil
+       (szum-text "deepseek-flash" nil)))
     ;; The selection's trailing space is kept: the reply supplies the text.
     (should (equal (buffer-string) "Hello, world. "))
     (should (equal (szum-text-tests--user (szum-text-tests--first-request))
@@ -134,8 +134,8 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("\nHello there.\n"))
-     (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text "deepseek-v4-pro" nil)))
+     (szum-text-tests--with-prompts "deepseek-flash" nil
+       (szum-text "deepseek-flash" nil)))
     (should (equal (buffer-string) "\n\nHello there.\n"))))
 
 (ert-deftest szum-text-test-plain-undo-restores-one-step ()
@@ -146,8 +146,8 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (let ((before (buffer-string)))
       (szum-text-tests--with-transport
        (szum-test-transport 'anthropic '("The value.\n"))
-       (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-         (szum-text "deepseek-v4-pro" nil)))
+       (szum-text-tests--with-prompts "deepseek-flash" nil
+         (szum-text "deepseek-flash" nil)))
       (should (equal (buffer-string) "The value.\n"))
       (szum-test-undo-one-step)
       (should (equal (buffer-string) before)))))
@@ -162,7 +162,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     ;; row with none is bounded by its configured :max-tokens.  Same command
     ;; and input, only the model differs: that pairing is what pins the rule.
     (dolist (case '(("qwen4-max" max_completion_tokens 393216)
-                    ("deepseek-v4-pro" max_tokens 16384)))
+                    ("deepseek-flash" max_tokens 16384)))
       (with-temp-buffer
         (insert text)
         (deactivate-mark)
@@ -210,7 +210,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
       (should (= ceiling 131072)))))
 
 (ert-deftest szum-text-test-plain-sends-no-reasoning ()
-  (dolist (case '(("deepseek-v4-pro" . anthropic) ("qwen4-max" . openai)))
+  (dolist (case '(("deepseek-flash" . anthropic) ("qwen4-max" . openai)))
     (with-temp-buffer
       (insert "text")
       (deactivate-mark)
@@ -492,7 +492,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("longer text"))
-     (szum-text-deep "deepseek-v4-pro" "max" nil))
+     (szum-text-deep "deepseek-flash" "max" nil))
     (let ((request (szum-text-tests--first-request)))
       (should-not (alist-get 'thinking request))
       (should-not (alist-get 'output_config request))
@@ -614,8 +614,8 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("```\nthe value\n```\n"))
-     (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text "deepseek-v4-pro" nil)))
+     (szum-text-tests--with-prompts "deepseek-flash" nil
+       (szum-text "deepseek-flash" nil)))
     (should (equal (buffer-string) "the value\n"))))
 
 (provide 'szum-text-tests)

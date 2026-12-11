@@ -506,7 +506,7 @@ send returns first and the reply is applied afterwards."
              (szum-instruments-tests--capturing-transport)
              (with-temp-buffer
                (szum-instruments-send 'fill (szum-pin-id pin)
-                                      "deepseek-v4-pro"))
+                                      "deepseek-flash"))
              ;; A hole was found: the request went out.
              (should (= 1 szum-test-transport-count))
              (let ((draft (szum-instruments-tests--draft)))
@@ -582,7 +582,7 @@ send returns first and the reply is applied afterwards."
               (szum-instruments-tests--with-transport
                (szum-test-transport 'anthropic '("unused"))
                (should-error
-                (szum-fill (szum-pin-id goal) "deepseek-v4-pro")
+                (szum-fill (szum-pin-id goal) "deepseek-flash")
                 :type 'user-error)
                (should (= 0 szum-test-transport-count))
                (should-not (szum-instruments-tests--draft)))))
@@ -606,7 +606,7 @@ send returns first and the reply is applied afterwards."
               (szum-instruments-tests--with-transport
                (szum-instruments-tests--capturing-transport)
                (cl-letf (((symbol-function 'szum-llm-select-model)
-                          (lambda (&optional _prompt) "deepseek-v4-pro")))
+                          (lambda (&optional _prompt) "deepseek-flash")))
                  (let ((current-prefix-arg '(4)))
                    (call-interactively #'szum-fill)))
                ;; Exactly one request, before the reply arrives.

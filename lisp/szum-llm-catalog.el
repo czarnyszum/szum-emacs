@@ -38,15 +38,6 @@
      :max-output-tokens 200000
      :reasoning-levels ("low" "medium" "high" "xhigh" "max")
      :reasoning-highest "max")
-    ("astra-pro-6.2"
-     :label "astra-pro-6.2"
-     :provider "routerai-openai"
-     :model "openai/gpt-6.2-astra-pro"
-     :max-tokens 32768
-     :context-window 1050000
-     :max-output-tokens 200000
-     :reasoning-levels ("minimal" "low" "medium" "high" "xhigh" "max")
-     :reasoning-highest "max")
     ("qwen4-max"
      :label "qwen4-max"
      :provider "routerai-openai"
@@ -109,15 +100,6 @@
      :context-window 1050000
      :max-output-tokens 200000
      :reasoning-levels ("low" "medium" "high" "xhigh" "max")
-     :reasoning-highest "max")
-    ("sol-pro-6.2"
-     :label "sol-pro-6.2"
-     :provider "routerai-openai"
-     :model "openai/gpt-6.2-sol-pro"
-     :max-tokens 32768
-     :context-window 1050000
-     :max-output-tokens 200000
-     :reasoning-levels ("minimal" "low" "medium" "high" "xhigh" "max")
      :reasoning-highest "max")
     ("gemini-4-carbon"
      :label "gemini-4-carbon"

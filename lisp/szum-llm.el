@@ -74,13 +74,7 @@ Models name a provider; `szum-llm-model-spec' merges the two."
       :label "deepseek-flash"
       :provider "deepseek-official"
       :model "deepseek-flash"
-      :max-tokens 16384)
-     ("deepseek-v4-pro"
-      :label "deepseek-v4-pro"
-      :provider "deepseek-official"
-      :model "deepseek-v4-pro"
-      :max-tokens 16384
-      :temperature 0.2))
+      :max-tokens 16384))
    szum-llm-catalog)
   "Models offered to plugins.
 
