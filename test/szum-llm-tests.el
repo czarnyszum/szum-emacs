@@ -353,11 +353,6 @@ STOP nil means the response reports no stop reason."
                  '("minimal" "low" "medium" "high" "xhigh" "max")))
   (should (equal (szum-llm-reasoning-highest
                   (szum-llm-model-spec "gemini-4-carbon"))
-                 "high"))
-  (should (equal (plist-get
-                  (szum-llm-with-max-reasoning
-                   (szum-llm-model-spec "gemini-4-carbon"))
-                  :reasoning)
                  "high")))
 
 (ert-deftest szum-llm-test-select-reasoning ()
@@ -400,18 +395,9 @@ STOP nil means the response reports no stop reason."
                        (szum-llm-model-spec "deepseek-v4-pro") t))
           (should-not called))))))
 
-(ert-deftest szum-llm-test-with-max-reasoning ()
-  (let* ((original (szum-llm-model-spec "opus-5.5"))
-         (raised (szum-llm-with-max-reasoning original)))
-    (should (equal (plist-get raised :reasoning) "max"))
-    (should-not (plist-get original :reasoning)))
-  (let ((message (condition-case err
-                     (progn (szum-llm-with-max-reasoning
-                             (szum-llm-model-spec "deepseek-v4-pro"))
-                            nil)
-                   (user-error (error-message-string err)))))
-    (should message)
-    (should (string-match-p "opus-5.5" message))))
+(ert-deftest szum-llm-test-with-max-reasoning-retired ()
+  (should-not (fboundp 'szum-llm-with-max-reasoning))
+  (should (get 'szum-llm-with-max-reasoning 'byte-obsolete-info)))
 
 (ert-deftest szum-llm-test-reasoning-level-must-be-advertised ()
   (let ((spec (plist-put (szum-llm-model-spec "gemini-4-carbon")
@@ -546,7 +532,9 @@ STOP nil means the response reports no stop reason."
                  ("qwen4-max" . 393216))))
     (dolist (case cases)
       (let* ((id (car case))
-             (spec (szum-llm-with-max-reasoning (szum-llm-model-spec id)))
+             (spec (szum-llm-with-reasoning
+                 (szum-llm-model-spec id)
+                 (szum-llm-reasoning-highest (szum-llm-model-spec id))))
              (system "SYS")
              (text (make-string 10000 ?x))
              (spec (szum-llm-request-budget spec text 1.5 system))

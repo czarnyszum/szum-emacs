@@ -18,16 +18,14 @@
 (require 'szum-test-helpers)
 
 (defmacro szum-comments-tests--with-stubs (transport &rest body)
-  "Run BODY with the model choice, instructions and transport stubbed.
+  "Run BODY with the instructions prompt and transport stubbed.
 
 TRANSPORT becomes the value of `szum-llm-http-function'.  The shared request
 recording state is reset first, so a test sees only its own requests."
   (declare (indent 1))
   `(progn
      (szum-test-reset)
-     (cl-letf (((symbol-function 'szum-llm-select-model)
-                (lambda (&optional _prompt) "deepseek-v4-pro"))
-               ((symbol-function 'szum-prompt-read-instructions)
+     (cl-letf (((symbol-function 'szum-prompt-read-instructions)
                 (lambda (&optional _prompt) nil))
                ((symbol-function 'szum-llm-require-secret)
                 (lambda (_name) "test-key"))
@@ -147,7 +145,7 @@ so a block reply must be recognized from the syntax rather than from
      (szum-test-transport 'anthropic '("// src\n"))
      (cl-letf (((symbol-function 'szum-prompt-read-instructions)
                 (lambda (&optional _prompt) "be terse")))
-       (szum-comments))
+       (szum-comments "deepseek-v4-pro" nil))
      (let ((message (szum-comments-tests--user-message)))
        (should (string-match-p "Additional instructions" message))
        (should (string-match-p "be terse" message))
@@ -159,7 +157,7 @@ so a block reply must be recognized from the syntax rather than from
     (setq major-mode 'rust-mode)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("// src\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (let ((message (szum-comments-tests--user-message)))
        (should-not (string-match-p "Additional instructions" message))
        (should (string-match-p "// src" message))))))
@@ -174,7 +172,7 @@ so a block reply must be recognized from the syntax rather than from
      (szum-test-transport
       'anthropic
       '("```rust\nfn main() {\n    // Prints a greeting.\n    println!(\"hi\");\n}\n```"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string)
                     "fn main() {\n    // Prints a greeting.\n    println!(\"hi\");\n}\n"))
      (should-not szum-transform--pending))))
@@ -191,7 +189,7 @@ so a block reply must be recognized from the syntax rather than from
      (point-max))
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("// Second function.\nfn b() {}\n"))
-     (szum-comments-region)
+     (szum-comments-region "deepseek-v4-pro" nil)
      (should (equal (buffer-string)
                     "// first\nfn a() {}\n\n// Second function.\nfn b() {}\n")))))
 
@@ -199,7 +197,7 @@ so a block reply must be recognized from the syntax rather than from
   (with-temp-buffer
     (insert "// old\n")
     (deactivate-mark)
-    (should-error (szum-comments-region) :type 'user-error)))
+    (should-error (szum-comments-region "deepseek-v4-pro" nil) :type 'user-error)))
 
 (ert-deftest szum-comments-test-modified-buffer-discards ()
   (with-temp-buffer
@@ -212,7 +210,7 @@ so a block reply must be recognized from the syntax rather than from
                 200
                 (szum-test-response-body
                  'anthropic "// new\nfn f() {}\n")))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// old\nfn f() {}\nX"))
      (should-not szum-transform--pending))))
 
@@ -223,7 +221,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (lambda (_url _headers _body _on-success on-error)
        (funcall on-error "boom"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
      (should-not szum-transform--pending))))
 
@@ -234,13 +232,13 @@ so a block reply must be recognized from the syntax rather than from
     (setq szum-transform--pending "szum-comments")
     (szum-comments-tests--with-stubs
      (lambda (&rest _) (error "no request expected"))
-     (should-error (szum-comments) :type 'user-error))))
+     (should-error (szum-comments "deepseek-v4-pro" nil) :type 'user-error))))
 
 (ert-deftest szum-comments-test-blank-buffer-refused ()
   (with-temp-buffer
     (szum-comments-tests--with-stubs
      (lambda (&rest _) (error "no request expected"))
-     (should-error (szum-comments) :type 'user-error))
+     (should-error (szum-comments "deepseek-v4-pro" nil) :type 'user-error))
     (should-not szum-transform--pending)))
 
 (ert-deftest szum-comments-test-truncated-not-applied ()
@@ -249,7 +247,7 @@ so a block reply must be recognized from the syntax rather than from
     (setq major-mode 'rust-mode)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '(("// new\nfn f() {}" "max_tokens")))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
      (should-not szum-transform--pending))))
 
@@ -259,7 +257,7 @@ so a block reply must be recognized from the syntax rather than from
     (setq major-mode 'rust-mode)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '(("I can't help with that." "refusal")))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// old\nfn f() {}\n")))))
 
 (ert-deftest szum-comments-test-missing-secret-resets-pending ()
@@ -269,13 +267,11 @@ so a block reply must be recognized from the syntax rather than from
     (let ((szum-llm-credentials-file "/nonexistent/szum-emacs-creds.yaml")
           (process-environment (cons "DEEPSEEK_API_KEY=" process-environment)))
       (szum-test-reset)
-      (cl-letf (((symbol-function 'szum-llm-select-model)
-                 (lambda (&optional _prompt) "deepseek-v4-pro"))
-                ((symbol-function 'szum-prompt-read-instructions)
+      (cl-letf (((symbol-function 'szum-prompt-read-instructions)
                  (lambda (&optional _prompt) nil))
                 (szum-llm-http-function
                  (lambda (&rest _) (error "no request expected"))))
-        (should-error (szum-comments) :type 'user-error))
+        (should-error (szum-comments "deepseek-v4-pro" nil) :type 'user-error))
       (should-not szum-transform--pending))))
 
 (ert-deftest szum-comments-test-cancel-then-result-ignored ()
@@ -286,7 +282,7 @@ so a block reply must be recognized from the syntax rather than from
       (szum-comments-tests--with-stubs
        (lambda (_url _headers _body on-success _on-error)
          (setq saved-success on-success))
-       (szum-comments)
+       (szum-comments "deepseek-v4-pro" nil)
        (should (equal szum-transform--pending "szum-comments"))
        (szum-comments-cancel)
        (should-not szum-transform--pending)
@@ -302,7 +298,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (lambda (_url _headers _body on-success _on-error)
        (funcall on-success 200 "<html>nope</html>"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should-not szum-transform--pending)
      (should (equal (buffer-string) "// old\nfn f() {}\n")))))
 
@@ -318,7 +314,7 @@ so a block reply must be recognized from the syntax rather than from
                   (forward-line 1)
                   (insert "// added\n")
                   nil)))
-       (szum-comments))
+       (szum-comments "deepseek-v4-pro" nil))
      (let ((message (szum-comments-tests--user-message)))
        ;; The span was captured as markers before the prompt, so the edit made
        ;; during the prompt is part of the text sent, not a shifted cut.
@@ -343,7 +339,7 @@ so a block reply must be recognized from the syntax rather than from
                   (goto-char (point-min))
                   (insert "PREFIX ")
                   nil)))
-       (szum-comments-region))
+       (szum-comments-region "deepseek-v4-pro" nil))
      (let ((message (szum-comments-tests--user-message)))
        (should (string-match-p "\\`@1\n// second" message))
        (should-not (string-match-p "// first" message)))
@@ -402,7 +398,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (szum-test-transport
       'anthropic '("@1\n# Adds two numbers and returns their sum.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (let ((message (szum-comments-tests--user-message)))
        (should (string-match-p "Adds two numbers" message))
        (should-not (string-match-p "SPDX" message))
@@ -421,7 +417,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (lambda (&rest _) (error "no request expected"))
      (szum-test-with-messages
-       (szum-comments)
+       (szum-comments "deepseek-v4-pro" nil)
        (should-not szum-transform--pending)
        (should (string-match-p "no comments found" szum-test-last-message))
        (should (equal (buffer-string)
@@ -434,7 +430,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--rust-comments)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("@1\n// first\n--\n@2\n// second\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (let ((message (szum-comments-tests--user-message)))
        (should (string-match-p "\\`@1\n// first\n--\n" message))
        (should (string-match-p "\n==\n" message))
@@ -449,7 +445,7 @@ so a block reply must be recognized from the syntax rather than from
      (szum-test-transport 'anthropic '("@1\n// First, rewritten.\n--\n"))
      (cl-letf (((symbol-function 'szum-prompt-read-instructions)
                 (lambda (&optional _prompt) "use short sentences")))
-       (szum-comments))
+       (szum-comments "deepseek-v4-pro" nil))
      (let ((message (szum-comments-tests--user-message))
            (count 0)
            (start 0))
@@ -469,7 +465,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--rust-comments)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("@1\n// First, rewritten.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (let ((system (szum-test-request-field 'system)))
        (should (string-match-p "Output convention: this is Rust" system))
        (should (string-match-p "rustdoc" system))))))
@@ -486,7 +482,7 @@ so a block reply must be recognized from the syntax rather than from
      (point-max))
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("@1\n// Visible, documented.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (let ((message (szum-comments-tests--user-message)))
        (should (string-match-p "\\`@1\n// visible" message))
        (should-not (string-match-p "hidden" message)))
@@ -508,7 +504,7 @@ so a block reply must be recognized from the syntax rather than from
      (point-max))
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("visible text\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (let ((message (szum-comments-tests--user-message)))
        (should (string-match-p "VISIBLE" message))
        (should-not (string-match-p "hidden" message)))
@@ -521,9 +517,7 @@ so a block reply must be recognized from the syntax rather than from
     (setq major-mode 'rust-mode)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("short reply\n"))
-     (cl-letf (((symbol-function 'szum-llm-select-model)
-                (lambda (&optional _prompt) "opus-5.5")))
-       (szum-comments))
+     (szum-comments "opus-5.5" nil)
      (let* ((request (car szum-test-requests))
             (system (alist-get 'system request))
             (user (alist-get 'content
@@ -553,7 +547,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (szum-test-transport
       'anthropic '("@1\n/// Adds two numbers.\n--\n@2\n// Prints a greeting.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string)
                     (concat "/// Adds two numbers.\n"
                             "fn add(a: i32, b: i32) -> i32 {\n"
@@ -572,7 +566,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--rust-comments)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("@1\n// First, rewritten.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string)
                     "// First, rewritten.\nfn a() {}\n\n// second\nfn b() {}\n")))))
 
@@ -584,7 +578,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (szum-test-transport
       'anthropic '("@1\nI cannot help with that.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
      (let ((result (szum-comments-tests--result-buffer)))
        (should result)
@@ -599,7 +593,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (szum-test-transport
       'anthropic '("@1\n// Adds two numbers.\n// Writes the sum to stdout on success.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string)
                     (concat "// Adds two numbers.\n"
                             "// Writes the sum to stdout on success.\n"
@@ -614,7 +608,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (szum-test-transport
       'anthropic '("@1\n// Adds two numbers.\nbare injected code()\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
      (should-not szum-transform--pending)
      (let ((result (szum-comments-tests--result-buffer)))
@@ -631,7 +625,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (szum-test-transport
       'anthropic '("@1\n{- | Old note, documented.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "f x = x {- old note -} + 1\n"))
      (should-not szum-transform--pending)
      (let ((result (szum-comments-tests--result-buffer)))
@@ -647,7 +641,7 @@ so a block reply must be recognized from the syntax rather than from
      (szum-test-transport
       'anthropic
       '("@1\n{- | Summary.\n     Extended description.\n-}\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string)
                     (concat "{- | Summary.\n"
                             "     Extended description.\n"
@@ -664,7 +658,7 @@ so a block reply must be recognized from the syntax rather than from
      (szum-test-transport
       'anthropic
       '("@1\n{- | Summary. -}\nbare code line -}\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "-- | Summary.\nfn f() {}\n"))
      (should-not szum-transform--pending)
      (let ((result (szum-comments-tests--result-buffer)))
@@ -678,7 +672,7 @@ so a block reply must be recognized from the syntax rather than from
     (insert "fn main() {}\n")
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("fn main() {}\n// entry point\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (let ((message (szum-comments-tests--user-message)))
        (should (string-match-p "fn main() {}" message))
        (should-not (string-match-p "@1" message)))
@@ -689,7 +683,7 @@ so a block reply must be recognized from the syntax rather than from
     (insert "\n\n    fn main() {}\n")
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("fn main() {}\n// entry point\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string)
                     "\n\n    fn main() {}\n// entry point\n")))))
 
@@ -700,7 +694,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (lambda (&rest _) (error "no request expected"))
      (szum-test-with-messages
-       (szum-comments)
+       (szum-comments "deepseek-v4-pro" nil)
        (should-not szum-transform--pending)
        (should (string-match-p "no comments found" szum-test-last-message))))))
 
@@ -716,7 +710,7 @@ so a block reply must be recognized from the syntax rather than from
      (point-max))
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("@1\n// Second, documented.\n--\n"))
-     (szum-comments-region)
+     (szum-comments-region "deepseek-v4-pro" nil)
      (let ((message (szum-comments-tests--user-message)))
        (should (string-match-p "\\`@1\n// second" message))
        (should-not (string-match-p "// first" message)))
@@ -733,7 +727,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--rust-comments)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '(("@1\n// new\n--\n" "max_tokens")))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// old\nfn f() {}\n"))
      (should-not szum-transform--pending))))
 
@@ -758,7 +752,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--with-stubs
      (szum-test-transport
       'anthropic '("@1\n{- | Old note, documented. -}\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string)
                     "f x = x {- | Old note, documented. -} + 1\n")))))
 
@@ -774,7 +768,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--rust-comments)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("@1\n// A.\n--\n@1\n// B.\n--\n"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// first\nfn a() {}\n"))
      (should-not szum-transform--pending))))
 
@@ -784,7 +778,7 @@ so a block reply must be recognized from the syntax rather than from
     (szum-comments-tests--rust-comments)
     (szum-comments-tests--with-stubs
      (szum-test-transport 'anthropic '("nothing useful"))
-     (szum-comments)
+     (szum-comments "deepseek-v4-pro" nil)
      (should (equal (buffer-string) "// first\nfn a() {}\n")))))
 
 (provide 'szum-comments-tests)

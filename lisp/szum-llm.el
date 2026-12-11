@@ -102,7 +102,7 @@ fields are:
   :reasoning-levels  accepted reasoning levels as strings, lowest to highest
   :reasoning-highest highest level the model takes, from :reasoning-levels
   :reasoning         level requested for one call; set only by
-                     `szum-llm-with-max-reasoning'
+                     `szum-llm-with-reasoning'
 
 The fields after :temperature are optional; a missing one means the model
 advertises no such capability.  `szum-llm-catalog' is generated from the
@@ -297,27 +297,8 @@ Uses :reasoning-highest when present, otherwise the last advertised level."
   (or (plist-get spec :reasoning-highest)
       (car (last (szum-llm-reasoning-levels spec)))))
 
-(defun szum-llm--reasoning-capable-models ()
-  "Return the ids of up to three models that advertise reasoning levels."
-  (let (ids)
-    (dolist (id (szum-llm-model-ids) (nreverse ids))
-      (when (and (< (length ids) 3)
-                 (szum-llm-reasoning-levels (szum-llm-model-spec id)))
-        (push id ids)))))
-
-(defun szum-llm-with-max-reasoning (spec)
-  "Return a copy of SPEC that requests the model's highest reasoning level.
-
-Signals `user-error' when the model advertises no reasoning levels; the
-message names the model and up to three models that do.  SPEC is not mutated."
-  (let ((level (szum-llm-reasoning-highest spec)))
-    (unless level
-      (user-error
-       "szum-llm: model %s advertises no reasoning levels; choose a model that does%s"
-       (szum-llm-spec-label spec)
-       (let ((capable (szum-llm--reasoning-capable-models)))
-         (if capable (format " (e.g. %s)" (string-join capable ", ")) ""))))
-    (plist-put (copy-sequence spec) :reasoning level)))
+(make-obsolete 'szum-llm-with-max-reasoning
+               'szum-llm-with-reasoning "0.1.0")
 
 (defun szum-llm-with-reasoning (spec level)
   "Return a copy of SPEC that requests reasoning LEVEL.

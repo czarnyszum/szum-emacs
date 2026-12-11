@@ -126,16 +126,16 @@ budget is never applied.
 
 A model with reasoning has an ordered ladder (`minimal` … `max`) and a
 `:reasoning-highest` level: `max` on 13 rows, `high` on the three Gemini rows.
-`szum-text-deep` requests that highest level; `refine`, `fill` and `consult`
-prompt for one of the model's levels, starting at `szum-llm-reasoning-default`
-(`max` by default), and the text/comment commands request none. Reasoning
-materially improves protocol compliance and materially increases cost per
-request: a `sol-6.2` fill at `max` measured roughly 0.7–1.0 per call.
-Anthropic rows receive adaptive `thinking` plus `output_config.effort`; OpenAI
-rows receive `reasoning_effort`. A model with no levels (the two DeepSeek
-rows) is never prompted and sends no reasoning; `szum-text-deep` rejects it.
-Because the three Gemini rows top out at `high`, their prompt starts at
-`high` when the default `max` is not advertised.
+Every command that uses a model prompts for one of its levels, starting at
+`szum-llm-reasoning-default` (`max` by default), except `szum-send`, which
+replays the draft's stored level. Reasoning materially improves
+protocol compliance and materially increases cost per request: a `sol-6.2`
+fill at `max` measured roughly 0.7–1.0 per call. Anthropic rows receive
+adaptive `thinking` plus `output_config.effort`; OpenAI rows receive
+`reasoning_effort`. A model with no levels (the two DeepSeek rows) is never
+prompted and sends no reasoning. Because the three Gemini rows top out at
+`high`, their prompt starts at `high` when the default `max` is not
+advertised.
 
 The deadline is `szum-llm-timeout` plus `szum-llm-timeout-per-ktoken` per 1000
 tokens of estimated input plus granted budget, capped by
@@ -145,10 +145,10 @@ tokens of estimated input plus granted budget, capped by
 
 | Command | What it does |
 | --- | --- |
-| `M-x szum-text` | Fix grammar and clarity in the region, or the buffer |
-| `M-x szum-text-deep` | Rewrite and expand the text to about 1.5x, at the highest reasoning level |
-| `M-x szum-comments` | Rewrite the comments of the whole buffer |
-| `M-x szum-comments-region` | Rewrite the comments of the region |
+| `M-x szum-text` | Fix grammar and clarity in the region or the buffer, prompting for model and reasoning |
+| `M-x szum-text-deep` | Rewrite and expand the text to about 1.5x, prompting for model, reasoning and instructions |
+| `M-x szum-comments` | Rewrite the comments of the whole buffer, prompting for model, reasoning and instructions |
+| `M-x szum-comments-region` | Rewrite the comments of the region, prompting for model, reasoning and instructions |
 | `M-x szum-goal` | Pin the fragment at point as a goal, or convert the pin at point to a goal |
 | `M-x szum-pin` | Pin the fragment at point as read-only context, or convert the pin at point to context |
 | `M-x szum-unpin` | Remove a pin of either kind |
@@ -160,13 +160,15 @@ tokens of estimated input plus granted budget, capped by
 | `M-x szum-transform-cancel` | Abandon the request in flight in this buffer |
 | `M-x szum-comments-cancel` | Calls `szum-transform-cancel` |
 
-Commands that need a model prompt for one of `szum-llm-models`, defaulting to
+Commands that use a model prompt for one of `szum-llm-models`, defaulting to
 `szum-llm-model-default`, then the most recently used model, then the first
-row. `szum-text-deep` and both comment commands also prompt for optional
-additional instructions. Requests run asynchronously; the answer replaces its
-target atomically, and one `undo` per buffer restores it. Narrowing restricts
-what is sent and replaced. An answer that is truncated, refused or otherwise
-stopped is shown in `*szum-transform result*` and never applied.
+row, and then for one of the model's reasoning levels; `szum-send` replays the
+stored model and level instead. `szum-text-deep` and both comment commands also
+prompt for optional additional instructions.
+Requests run asynchronously; the answer replaces its target atomically, and
+one `undo` per buffer restores it. Narrowing restricts what is sent and
+replaced. An answer that is truncated, refused or otherwise stopped is shown
+in `*szum-transform result*` and never applied.
 
 A second request in the same buffer is refused while one is in flight, and a
 read-only buffer is refused. The text and comment commands capture the target
@@ -271,8 +273,8 @@ back to rewriting the whole span.
 `szum-text` is an edit: grammar, spelling and clarity change; meaning,
 terminology, tone and detail do not. `szum-text-deep` is a rewrite: it
 improves style and expands the text to about 1.5 times its length. That ratio
-is an instruction to the model, not a check on the reply. `szum-text-deep`
-rejects a model with no reasoning levels.
+is an instruction to the model, not a check on the reply. Both commands prompt
+for a model and one of its reasoning levels.
 
 ## Prompts
 
@@ -320,7 +322,7 @@ extension; other text commands do not detect a language.
 | --- | --- | --- |
 | `szum-llm-models` | 18 entries | Model registry |
 | `szum-llm-model-default` | `nil` | Pinned default; nil uses the most recent model |
-| `szum-llm-reasoning-default` | `"max"` | Initial level in the refine/fill/consult reasoning prompt; a model that advertises none is never prompted |
+| `szum-llm-reasoning-default` | `"max"` | Only the preselected value in every command's reasoning prompt; a model that advertises none is never prompted |
 | `szum-llm-credentials-file` | `~/.dsh/.credentials.yaml` | Secret store |
 | `szum-llm-timeout` | `60` | Floor for the computed deadline, in seconds |
 | `szum-llm-timeout-per-ktoken` | `20` | Seconds per 1000 estimated tokens |
@@ -383,7 +385,11 @@ status 0 when no credential is available, and exits non-zero otherwise.
 - Commands renamed: `szum-insert-goal` → `szum-goal`, `szum-pin-region` →
   `szum-pin`, `szum-clear-pins` → `szum-clear`. The old names are unbound, so a
   stale keybinding fails with `void-function`.
-- `szum-comments-region` is zero-arg; interactive use is unchanged.
+- `szum-comments-region` is no longer zero-arg; interactive use is unchanged.
+- The span commands take their model and level as arguments: `szum-text`,
+  `szum-comments` and `szum-comments-region` are
+  `(model &optional reasoning span)`; `szum-text-deep` is
+  `(model reasoning instructions &optional span)`.
 - The text and comment commands honour narrowing; the comment path no
   longer widens.
 - Comment replies are validated as one comment; a reply that would splice
@@ -396,10 +402,11 @@ status 0 when no credential is available, and exits non-zero otherwise.
   inside a context pin.
 - Removed public surface: `szum-comments-user-message`,
   `szum-comments-instructions-history`, `szum-llm-truncated-p`,
-  `szum-llm-max-output-budget`, the reply plist's `:truncated` key and the
-  truncation retry. Use `szum-llm-response-outcome` and
-  `szum-llm-acceptable-p` for the verdict, and `szum-prompt-plan` for prompt
-  assembly. The result buffer is `*szum-transform result*`.
+  `szum-llm-max-output-budget`, `szum-llm-with-max-reasoning`, the reply
+  plist's `:truncated` key and the truncation retry. Use
+  `szum-llm-response-outcome` and `szum-llm-acceptable-p` for the verdict,
+  `szum-prompt-plan` for prompt assembly, and `szum-llm-with-reasoning` for an
+  explicit level. The result buffer is `*szum-transform result*`.
 - `szum-instruments-fill-reasoning` is gone; `szum-llm-reasoning-default`
   replaces it; a stale setting of the old name does nothing.
 

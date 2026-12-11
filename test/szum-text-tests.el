@@ -8,9 +8,9 @@
 ;; come from `szum-test-helpers'.
 ;;
 ;; They cover region versus whole-buffer targets, the span markers captured
-;; before the prompts, the response budget granted by the shared planner, the
-;; atomic replace and its single undo step, the prompt plan that reaches the
-;; request, the forced per-model reasoning level, and the pre-flight
+;; before the deep command's prompts, the response budget granted by the shared
+;; planner, the atomic replace and its single undo step, the prompt plan that
+;; reaches the request, the explicit reasoning level, and the pre-flight
 ;; rejections: stale answers, transport errors, the refusal of a truncated
 ;; answer, the size guard and a model that advertises no reasoning levels.
 
@@ -72,7 +72,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("The cat sat.\n"))
      (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text)))
+       (szum-text "deepseek-v4-pro" nil)))
     (should (equal (buffer-string) "The cat sat.\n"))
     (should-not szum-transform--pending)
     (let ((request (szum-text-tests--first-request)))
@@ -95,7 +95,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("good text"))
      (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text)))
+       (szum-text "deepseek-v4-pro" nil)))
     (should (equal (buffer-string) "PREFIX good text SUFFIX"))
     (should (equal (szum-text-tests--user (szum-text-tests--first-request))
                    "bad text"))
@@ -108,7 +108,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("world"))
      (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text)))
+       (szum-text "deepseek-v4-pro" nil)))
     ;; The seeded span " world" keeps its space; the prompt itself sent
     ;; "world", because the body is trimmed before it is sent.
     (should (equal (buffer-string) "Hello world."))
@@ -122,7 +122,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("Hello, world."))
      (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text)))
+       (szum-text "deepseek-v4-pro" nil)))
     ;; The selection's trailing space is kept: the reply supplies the text.
     (should (equal (buffer-string) "Hello, world. "))
     (should (equal (szum-text-tests--user (szum-text-tests--first-request))
@@ -135,7 +135,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("\nHello there.\n"))
      (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text)))
+       (szum-text "deepseek-v4-pro" nil)))
     (should (equal (buffer-string) "\n\nHello there.\n"))))
 
 (ert-deftest szum-text-test-plain-undo-restores-one-step ()
@@ -147,7 +147,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
       (szum-text-tests--with-transport
        (szum-test-transport 'anthropic '("The value.\n"))
        (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-         (szum-text)))
+         (szum-text "deepseek-v4-pro" nil)))
       (should (equal (buffer-string) "The value.\n"))
       (szum-test-undo-one-step)
       (should (equal (buffer-string) before)))))
@@ -172,7 +172,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
                                 'anthropic)
                               '("REPLY"))
          (szum-text-tests--with-prompts (car case) nil
-           (szum-text)))
+           (szum-text (car case) nil)))
         (let ((granted (szum-test-request-field (nth 1 case)))
               (ceiling (szum-llm-output-ceiling
                         (szum-llm-model-spec (car case)))))
@@ -190,7 +190,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("expanded source text"))
-     (szum-text-deep "qwen4-max" nil))
+     (szum-text-deep "qwen4-max" "max" nil))
     ;; With reasoning active the request asks for the route's whole output
     ;; ceiling, not an estimate of the answer: thinking tokens count too.
     (let ((ceiling (szum-llm-output-ceiling (szum-llm-model-spec "qwen4-max"))))
@@ -203,7 +203,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("expanded source text"))
-     (szum-text-deep "glm-5.3" nil))
+     (szum-text-deep "glm-5.3" "max" nil))
     ;; The catalogue's model-level output override caps glm-5.3 at 131072.
     (let ((ceiling (szum-llm-output-ceiling (szum-llm-model-spec "glm-5.3"))))
       (should (= (szum-test-request-field 'max_completion_tokens) ceiling))
@@ -217,7 +217,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
       (szum-text-tests--with-transport
        (szum-test-transport (cdr case) '("clear text"))
        (szum-text-tests--with-prompts (car case) nil
-         (szum-text)))
+         (szum-text (car case) nil)))
       (should-not (szum-test-request-field 'reasoning_effort))
       (should-not (szum-test-request-field 'thinking))
       (should-not (szum-test-request-field 'output_config))
@@ -235,9 +235,10 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
       (deactivate-mark)
       (szum-text-tests--with-transport
        (szum-test-transport 'openai '("REPLY"))
-       (szum-text-deep "grok-4.7" instructions))
-      (let* ((spec (szum-llm-with-max-reasoning
-                    (szum-llm-model-spec "grok-4.7")))
+       (szum-text-deep "grok-4.7" "max" instructions))
+      (let* ((spec (szum-llm-with-reasoning
+                    (szum-llm-model-spec "grok-4.7")
+                    "max"))
              (plan (szum-prompt-plan :constitution szum-text-deep-constitution
                                      :instructions instructions
                                      :body source))
@@ -261,38 +262,44 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
 
 ;;; Span capture before the prompts
 
-(ert-deftest szum-text-test-interactive-selects-model ()
+(ert-deftest szum-text-test-interactive-selects-model-and-reasoning ()
   (with-temp-buffer
     (insert "text")
-    (let (prompt choices)
+    (let (prompts choices)
       (szum-text-tests--with-transport
-       (szum-test-transport 'anthropic '("clean text"))
-       ;; Stub the minibuffer, not the selector: the command must go through
-       ;; `szum-llm-select-model'.
+       (szum-test-transport 'openai '("clean text"))
+       ;; Stub the minibuffer, not the selectors: the command must prompt for
+       ;; the model and then for one of its reasoning levels.
        (cl-letf (((symbol-function 'completing-read)
                   (lambda (prompt-arg collection &rest _)
-                    (setq prompt prompt-arg
-                          choices collection)
-                    (car (rassoc "deepseek-v4-pro" collection)))))
+                    (push prompt-arg prompts)
+                    (when (equal prompt-arg "Model: ")
+                      (setq choices collection))
+                    (if (equal prompt-arg "Reasoning: ")
+                        "max"
+                      (car (rassoc "qwen4-max" collection))))))
          (call-interactively #'szum-text)))
-      (should (equal prompt "Model: "))
-      (should (assoc "deepseek-v4-pro" choices))
-      (should (equal (szum-test-request-field 'model) "deepseek-v4-pro")))))
+      (should (equal (nreverse prompts) '("Model: " "Reasoning: ")))
+      (should (assoc "qwen4-max" choices))
+      (should (equal (szum-test-request-field 'model) "qwen/qwen4-max"))
+      (should (equal (szum-test-request-field 'reasoning_effort) "max")))))
 
 (ert-deftest szum-text-test-region-edit-during-prompt-keeps-span ()
   (with-temp-buffer
     (insert "PREFIX bad text SUFFIX")
     (szum-test-activate-region 8 16)
     (szum-text-tests--with-transport
-     (szum-test-transport 'anthropic '("good text"))
+     (szum-test-transport 'openai '("good text"))
      (cl-letf (((symbol-function 'completing-read)
-                (lambda (_prompt collection &rest _)
-                  ;; The user types above the selection while the model prompt
-                  ;; is open: bare (BEG END) positions would be stale now.
-                  (save-excursion
-                    (goto-char (point-min))
-                    (insert "XYZ"))
-                  (car (rassoc "deepseek-v4-pro" collection)))))
+                (lambda (prompt-arg collection &rest _)
+                  (if (equal prompt-arg "Reasoning: ")
+                      "max"
+                    ;; The user types above the selection while the model
+                    ;; prompt is open: the span markers must follow it.
+                    (save-excursion
+                      (goto-char (point-min))
+                      (insert "XYZ"))
+                    (car (rassoc "qwen4-max" collection))))))
        (call-interactively #'szum-text)))
     (should (equal (szum-text-tests--user (szum-text-tests--first-request))
                    "bad text"))
@@ -303,12 +310,14 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (insert "PREFIX bad text SUFFIX")
     (szum-test-activate-region 8 16)
     (szum-text-tests--with-transport
-     (szum-test-transport 'anthropic '("good text"))
+     (szum-test-transport 'openai '("good text"))
      (cl-letf (((symbol-function 'completing-read)
-                (lambda (_prompt collection &rest _)
-                  ;; The region dies while the model prompt is open.
-                  (deactivate-mark)
-                  (car (rassoc "deepseek-v4-pro" collection)))))
+                (lambda (prompt-arg collection &rest _)
+                  (if (equal prompt-arg "Reasoning: ")
+                      "max"
+                    ;; The region dies while the model prompt is open.
+                    (deactivate-mark)
+                    (car (rassoc "qwen4-max" collection))))))
        (call-interactively #'szum-text)))
     (should (equal (szum-text-tests--user (szum-text-tests--first-request))
                    "bad text"))
@@ -321,11 +330,13 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("good text"))
      (cl-letf (((symbol-function 'completing-read)
-                (lambda (_prompt collection &rest _)
+                (lambda (prompt-arg collection &rest _)
                   ;; The region dies while the prompts are open.  Resolving the
                   ;; span after the prompts would send the whole buffer.
                   (deactivate-mark)
-                  (car (rassoc "qwen4-max" collection))))
+                  (if (equal prompt-arg "Reasoning: ")
+                      "high"
+                    (car (rassoc "qwen4-max" collection)))))
                ((symbol-function 'read-string)
                 (lambda (&rest _) nil)))
        (call-interactively #'szum-text-deep)))
@@ -340,14 +351,15 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("good text"))
      (cl-letf (((symbol-function 'completing-read)
-                (lambda (_prompt collection &rest _)
-                  (car (rassoc "qwen4-max" collection))))
+                (lambda (prompt-arg collection &rest _)
+                  (if (equal prompt-arg "Reasoning: ")
+                      "high"
+                    (save-excursion
+                      (goto-char (point-min))
+                      (insert "XYZ"))
+                    (car (rassoc "qwen4-max" collection)))))
                ((symbol-function 'read-string)
-                (lambda (&rest _)
-                  (save-excursion
-                    (goto-char (point-min))
-                    (insert "XYZ"))
-                  "expand")))
+                (lambda (&rest _) "expand")))
        (call-interactively #'szum-text-deep)))
     (let ((user (szum-text-tests--user (szum-text-tests--first-request))))
       (should (string-suffix-p "\n\nbad text" user))
@@ -364,7 +376,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (let ((before (buffer-string)))
       (szum-text-tests--with-transport
        (szum-test-transport 'openai '("Expanded prose, much longer.\n"))
-       (szum-text-deep "qwen4-max" "expand it"))
+       (szum-text-deep "qwen4-max" "max" "expand it"))
       (should (equal (buffer-string) "Expanded prose, much longer.\n"))
       (should-not szum-transform--pending)
       (szum-test-undo-one-step)
@@ -377,7 +389,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("fresh words"))
      ;; A programmatic call without SPAN resolves the span immediately.
-     (szum-text-deep "qwen4-max" nil))
+     (szum-text-deep "qwen4-max" "max" nil))
     (should (equal (buffer-string) "Intro. fresh words. Outro."))
     (should (equal (szum-text-tests--user (szum-text-tests--first-request))
                    "old passage"))))
@@ -389,7 +401,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("rewritten"))
      ;; The argument contract is the public signature: model id, instructions.
-     (szum-text-deep "qwen4-max" "use short sentences"))
+     (szum-text-deep "qwen4-max" "max" "use short sentences"))
     (let ((request (szum-text-tests--first-request)))
       (should (equal (szum-test-request-field 'model) "qwen/qwen4-max"))
       (should (equal (szum-text-tests--system request)
@@ -409,7 +421,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("longer text"))
-     (szum-text-deep "qwen4-max" "  \n"))
+     (szum-text-deep "qwen4-max" "max" "  \n"))
     (should-not (string-match-p "Additional instructions"
                                 (szum-text-tests--user
                                  (szum-text-tests--first-request))))))
@@ -422,7 +434,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("longer text"))
-     (szum-text-deep "opus-5.5" nil))
+     (szum-text-deep "opus-5.5" "max" nil))
     (let* ((request (szum-text-tests--first-request))
            (thinking (alist-get 'thinking request))
            (output-config (alist-get 'output_config request)))
@@ -437,14 +449,14 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
         (should (= ceiling 200000))
         (should (= (alist-get 'max_tokens request) ceiling))))))
 
-(ert-deftest szum-text-test-deep-reasoning-uses-per-row-highest ()
+(ert-deftest szum-text-test-deep-explicit-high-reaches-wire ()
   (with-temp-buffer
     (insert "text")
     (deactivate-mark)
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("longer text"))
-     (szum-text-deep "gemini-4-carbon" nil))
-    ;; The Gemini rows top out at "high", not at a hardcoded "max".
+     (szum-text-deep "sol-6.2" "high" nil))
+    ;; A non-default level chosen at call time reaches the wire.
     (should (equal (szum-test-request-field 'reasoning_effort) "high"))))
 
 (ert-deftest szum-text-test-deep-interactive-arguments ()
@@ -453,11 +465,13 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (let (instructions-prompt)
       (szum-text-tests--with-transport
        (szum-test-transport 'openai '("expanded text"))
-       ;; Stub the minibuffer, not the two helpers: the interactive form must
-       ;; prompt for MODEL and INSTRUCTIONS.
+       ;; Stub the minibuffer, not the two selectors: the interactive form
+       ;; must prompt for MODEL, REASONING and INSTRUCTIONS, in that order.
        (cl-letf (((symbol-function 'completing-read)
-                  (lambda (_prompt collection &rest _)
-                    (car (rassoc "qwen4-max" collection))))
+                  (lambda (prompt-arg collection &rest _)
+                    (if (equal prompt-arg "Reasoning: ")
+                        "max"
+                      (car (rassoc "qwen4-max" collection)))))
                  ((symbol-function 'read-string)
                   (lambda (prompt-arg &rest _)
                     (setq instructions-prompt prompt-arg)
@@ -472,22 +486,18 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
 
 ;;; Pre-flight rejections: nothing is sent and nothing is pending
 
-(ert-deftest szum-text-test-deep-rejects-model-without-reasoning ()
+(ert-deftest szum-text-test-deep-no-levels-sends-none ()
   (with-temp-buffer
     (insert "text")
     (deactivate-mark)
     (szum-text-tests--with-transport
-     (szum-test-transport 'anthropic '("unused"))
-     (let ((error-data (szum-text-tests--error-data
-                        (lambda () (szum-text-deep "deepseek-v4-pro" nil)))))
-       (should error-data)
-       (let ((message (error-message-string error-data)))
-         (should (string-match-p "deepseek-v4-pro" message))
-         (should (string-match-p "reasoning levels" message))
-         (should (string-match-p "e\\.g\\." message)))))
-    (should (= 0 szum-test-transport-count))
-    (should-not szum-transform--pending)
-    (should (equal (buffer-string) "text"))))
+     (szum-test-transport 'anthropic '("longer text"))
+     (szum-text-deep "deepseek-v4-pro" "max" nil))
+    (let ((request (szum-text-tests--first-request)))
+      (should-not (alist-get 'thinking request))
+      (should-not (alist-get 'output_config request))
+      (should-not (alist-get 'reasoning_effort request)))
+    (should (equal (buffer-string) "longer text"))))
 
 (ert-deftest szum-text-test-deep-size-guard-output-ceiling ()
   (with-temp-buffer
@@ -498,7 +508,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
      ;; The 1.5x expansion of this span exceeds gemini-4-carbon's 32768-token
      ;; output ceiling, though not its context window.
      (let ((error-data (szum-text-tests--error-data
-                        (lambda () (szum-text-deep "gemini-4-carbon" nil)))))
+                        (lambda () (szum-text-deep "gemini-4-carbon" "high" nil)))))
        (should error-data)
        (should (string-match-p "output ceiling"
                                (error-message-string error-data)))))
@@ -514,7 +524,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
      ;; About 225000 input and 337500 expected output tokens against
      ;; grok-4.7's 500000-token window.
      (let ((error-data (szum-text-tests--error-data
-                        (lambda () (szum-text-deep "grok-4.7" nil)))))
+                        (lambda () (szum-text-deep "grok-4.7" "max" nil)))))
        (should error-data)
        (should (string-match-p "context window"
                                (error-message-string error-data)))))
@@ -526,9 +536,9 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (insert "text")
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '("unused"))
-     (should-error (szum-text-deep "no-such-model" nil) :type 'user-error)
+     (should-error (szum-text-deep "no-such-model" "max" nil) :type 'user-error)
      (szum-text-tests--with-prompts "no-such-model" nil
-       (should-error (szum-text) :type 'user-error)))
+       (should-error (szum-text "no-such-model" nil) :type 'user-error)))
     (should (= 0 szum-test-transport-count))))
 
 (ert-deftest szum-text-test-blank-span-rejected ()
@@ -539,8 +549,8 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
        (szum-test-transport 'openai '("unused"))
        (szum-text-tests--with-prompts "qwen4-max" nil
          (if (eq command 'szum-text)
-             (should-error (szum-text) :type 'user-error)
-           (should-error (szum-text-deep "qwen4-max" nil)
+             (should-error (szum-text "qwen4-max" nil) :type 'user-error)
+           (should-error (szum-text-deep "qwen4-max" "max" nil)
                          :type 'user-error))))
       (should (= 0 szum-test-transport-count))
       (should-not szum-transform--pending)
@@ -556,7 +566,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
      (lambda (_url _headers _body _on-success on-error)
        (funcall on-error "boom"))
      (szum-text-tests--with-prompts "qwen4-max" nil
-       (szum-test-with-messages (szum-text))))
+       (szum-test-with-messages (szum-text "qwen4-max" nil))))
     (should (equal (buffer-string) "source"))
     (should-not szum-transform--pending)
     (should (string-match-p "failed: boom" szum-test-last-message))))
@@ -570,7 +580,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
        (insert "X")
        (funcall on-success 200 (szum-test-response-body 'openai "NEW")))
      (szum-text-tests--with-prompts "qwen4-max" nil
-       (szum-test-with-messages (szum-text))))
+       (szum-test-with-messages (szum-text "qwen4-max" nil))))
     (should (equal (buffer-string) "sourceX"))
     (should-not szum-transform--pending)
     (should (string-match-p "buffer changed" szum-test-last-message))))
@@ -583,7 +593,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'openai '(("PARTIAL" "length")))
      (szum-text-tests--with-prompts "qwen4-max" nil
-       (szum-test-with-messages (szum-text))))
+       (szum-test-with-messages (szum-text "qwen4-max" nil))))
     ;; Every request asks for the most the route accepts, so a truncated
     ;; answer cannot be improved by another call: exactly one request happens,
     ;; nothing is applied, and the user is pointed at the partial answer.
@@ -605,7 +615,7 @@ The selection returns MODEL and the instructions prompt returns INSTRUCTIONS."
     (szum-text-tests--with-transport
      (szum-test-transport 'anthropic '("```\nthe value\n```\n"))
      (szum-text-tests--with-prompts "deepseek-v4-pro" nil
-       (szum-text)))
+       (szum-text "deepseek-v4-pro" nil)))
     (should (equal (buffer-string) "the value\n"))))
 
 (provide 'szum-text-tests)

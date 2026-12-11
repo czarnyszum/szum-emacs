@@ -15,9 +15,8 @@
 ;; `szum-text' is an editor: it fixes grammar, spelling and punctuation and
 ;; makes the text clearer while the result stays recognisably the same text.
 ;; `szum-text-deep' is a rewriter: it improves the style, expands the text to
-;; about 1.5 times its length, follows the additional instructions the user
-;; supplies, and runs at the highest reasoning level the chosen model
-;; advertises.
+;; about 1.5 times its length, and follows the additional instructions the
+;; user supplies.  Both prompt for a model and one of its reasoning levels.
 ;;
 ;; Both report through the shared runner: every request asks for the most the
 ;; route accepts, and an answer that cannot be applied (truncated, refused or
@@ -132,54 +131,65 @@ replaces the span with the normalised reply.  No buffer edit happens here."
            :user (plist-get plan :user)))))
 
 ;;;###autoload
-(defun szum-text ()
+(defun szum-text (model &optional reasoning span)
   "Rewrite the active region, or the whole buffer, into clearer text.
 Fix grammar, spelling and punctuation and make the text clearer without
-changing its meaning.  Prompt for a model, then replace the original text
-atomically; one `undo' restores it.
+changing its meaning.
 
-The target span is captured as markers before the model prompt, so text
-inserted or deleted while the prompt is open keeps the request and the
-replacement aligned with the selection.  The request asks for the most the
-route accepts; an answer that cannot be applied (truncated, refused or
-stopped) never replaces the text, and is shown in `*szum-transform result*'
-instead."
-  (interactive)
-  (let* ((span (szum-transform-span-markers))
-         (spec (szum-llm-model-spec (szum-llm-select-model))))
+MODEL is a model id from `szum-llm-models'.  REASONING is the level to
+request, or nil for none; interactively both are prompted, the level from the
+model's advertised levels.  SPAN is the target as the cons of markers from
+`szum-transform-span-markers'; the interactive form captures it before the
+prompts, and a programmatic call without it resolves the span immediately.
+The span is replaced atomically; one `undo' restores it.
+
+The request asks for the most the route accepts; an answer that cannot be
+applied (truncated, refused or stopped) never replaces the text, and is shown
+in `*szum-transform result*' instead."
+  (interactive
+   (let ((span (szum-transform-span-markers)))
+     (let* ((model (szum-llm-select-model))
+            (reasoning
+             (szum-llm-select-reasoning (szum-llm-model-spec model) t)))
+       (list model reasoning span))))
+  (let* ((span (or span (szum-transform-span-markers)))
+         (spec (szum-llm-with-reasoning (szum-llm-model-spec model) reasoning)))
     (szum-text--run (car span) (cdr span) "szum-text" spec
                     szum-text-constitution nil 1.0)))
 
 ;;;###autoload
-(defun szum-text-deep (model instructions &optional span)
+(defun szum-text-deep (model reasoning instructions &optional span)
   "Rewrite the active region, or the whole buffer, in depth.
-MODEL is a model id from `szum-llm-models', chosen interactively the way the
-other szum commands choose one.  INSTRUCTIONS is additional guidance for the
+
+MODEL is a model id from `szum-llm-models'.  REASONING is the level to
+request, or nil for none; interactively both are prompted, the level from the
+model's advertised levels.  INSTRUCTIONS is additional guidance for the
 rewrite (a string; blank or nil is allowed).
 
 SPAN is the target span as the cons of markers returned by
 `szum-transform-span-markers'.  The interactive form captures it before the
-model and instructions prompts, so the answer replaces the text that was
-selected when the command started, even if the region is deactivated or the
-buffer is edited while a prompt is open.  A programmatic call may omit SPAN;
-it is then resolved immediately.
+model, reasoning and instructions prompts, so the answer replaces the text
+that was selected when the command started, even if the region is deactivated
+or the buffer is edited while a prompt is open.  A programmatic call may omit
+SPAN; it is then resolved immediately.
 
 The rewrite improves the style and expands the text to about 1.5 times its
-length, honouring INSTRUCTIONS, and it runs at the highest reasoning level
-MODEL advertises (max on most models, high on the Gemini rows).
+length, honouring INSTRUCTIONS.  The answer replaces the original text
+atomically; one `undo' restores it.
 
-The answer replaces the original text atomically; one `undo' restores it.
-Signal `user-error' when MODEL advertises no reasoning levels, when the text
-cannot fit the model's context window at the expected expansion, or when the
-selection is blank.  These checks run before any request is sent, so a
-rejected call leaves nothing pending."
-  (interactive (let ((span (szum-transform-span-markers)))
-                 (list (szum-llm-select-model)
-                       (szum-prompt-read-instructions
-                        "Additional instructions: ")
-                       span)))
+Signal `user-error' when the text cannot fit the model's context window at
+the expected expansion, or when the selection is blank.  These checks run
+before any request is sent, so a rejected call leaves nothing pending."
+  (interactive
+   (let ((span (szum-transform-span-markers)))
+     (let* ((model (szum-llm-select-model))
+            (reasoning
+             (szum-llm-select-reasoning (szum-llm-model-spec model) t)))
+       (list model reasoning
+             (szum-prompt-read-instructions "Additional instructions: ")
+             span))))
   (let* ((span (or span (szum-transform-span-markers)))
-         (spec (szum-llm-with-max-reasoning (szum-llm-model-spec model))))
+         (spec (szum-llm-with-reasoning (szum-llm-model-spec model) reasoning)))
     (szum-text--run (car span) (cdr span) "szum-text-deep" spec
                     szum-text-deep-constitution instructions
                     szum-text--deep-expansion)))

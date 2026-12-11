@@ -463,25 +463,25 @@ stripped because the newline after a comment lies outside its span."
                           (string-trim-right (cdr pair)))))
                 validated)))))))
 
-(defun szum-comments--run (span command)
+(defun szum-comments--run (span command model reasoning)
   "Rewrite the comments in SPAN, reporting as COMMAND.
 
 SPAN is the cons of markers returned by `szum-transform-span-markers',
-resolved before any prompt so it follows the text when the user edits while a
-prompt is open.  Prompt for the model and for optional additional
+resolved before the instructions prompt so it follows the text when the user
+edits while that prompt is open.  MODEL and REASONING are the request's model
+and level; REASONING nil sends none.  Prompt for optional additional
 instructions, build the task for the whole span or for the scanned comments,
 and hand it with its request budget to `szum-transform-run'.  A mode without
 comment syntax falls back to the whole-span request; a span with no comments
 that may be sent reports that and returns without a request."
-  (let ((model (szum-llm-select-model))
-        (instructions (szum-prompt-read-instructions)))
+  (let ((instructions (szum-prompt-read-instructions)))
     (if (null comment-start)
         (szum-comments--dispatch
          span
          (szum-comments--whole-span-task
           (buffer-substring-no-properties (car span) (cdr span))
           instructions)
-         model command)
+         model command reasoning)
       (let ((comments
              (seq-remove
               (lambda (comment)
@@ -495,38 +495,51 @@ that may be sent reports that and returns without a request."
              span
              (szum-comments--records-task (current-buffer) comments
                                           instructions)
-             model command)
+             model command reasoning)
           (message "%s: no comments found" command))))))
 
-(defun szum-comments--dispatch (span task model command)
-  "Run TASK for SPAN as COMMAND using MODEL and its granted response budget.
+(defun szum-comments--dispatch (span task model command reasoning)
+  "Run TASK for SPAN as COMMAND using MODEL, REASONING and the response budget.
 
-The system prompt counts against the model's context window, so the budget is
-granted only after the prompt plan is built.  `szum-llm-request-budget'
-signals `user-error' before any request when the span cannot fit."
-  (let ((spec (szum-llm-request-budget
-               (szum-llm-model-spec model)
-               (plist-get task :user)
-               nil
-               (plist-get task :system))))
+REASONING nil sends no reasoning.  The system prompt counts against the
+model's context window, so the budget is granted only after the prompt plan is
+built.  `szum-llm-request-budget' signals `user-error' before any request when
+the span cannot fit."
+  (let* ((spec (szum-llm-with-reasoning (szum-llm-model-spec model) reasoning))
+         (spec (szum-llm-request-budget
+                spec
+                (plist-get task :user)
+                nil
+                (plist-get task :system))))
     (szum-transform-run
      (car span) (cdr span)
      (append (list :command command :spec spec) task))))
 
 ;;;###autoload
-(defun szum-comments ()
+(defun szum-comments (model &optional reasoning span)
   "Rewrite and extend the comments in the whole buffer with an LLM.
 
 Comments get correct grammar and spelling plus the extra explanation a
-reader needs; code is left untouched.  Prompts for a model and for optional
-additional instructions.  Only the accessible portion of the buffer is used,
-so narrowing restricts the rewrite.
+reader needs; code is left untouched.  MODEL is a model id from
+`szum-llm-models'.  REASONING is the level to request, or nil for none;
+interactively both are prompted, the level from the model's advertised levels.
+SPAN is the target as the cons of markers from
+`szum-transform-span-markers'; the interactive form captures it before the
+prompts, and a programmatic call without it resolves the span immediately.
+Prompts for optional additional instructions.  Only the accessible portion of
+the buffer is used, so narrowing restricts the rewrite.
 
 An answer cut off at the token budget, or stopped for any reason other than
 normal completion, is shown in `*szum-transform result*' instead of being
 applied, so a partial answer cannot truncate the buffer."
-  (interactive)
-  (szum-comments--run (szum-transform-span-markers) "szum-comments"))
+  (interactive
+   (let ((span (szum-transform-span-markers)))
+     (let* ((model (szum-llm-select-model))
+            (reasoning
+             (szum-llm-select-reasoning (szum-llm-model-spec model) t)))
+       (list model reasoning span))))
+  (let ((span (or span (szum-transform-span-markers))))
+    (szum-comments--run span "szum-comments" model reasoning)))
 
 ;;;###autoload
 (defun szum-comments-cancel ()
