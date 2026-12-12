@@ -242,7 +242,7 @@ STOP nil means the response reports no stop reason."
     (should-not (plist-get result :truncated))))
 
 (ert-deftest szum-llm-test-catalog-size ()
-  (should (= 14 (length szum-llm-catalog))))
+  (should (= 15 (length szum-llm-catalog))))
 
 (ert-deftest szum-llm-test-catalog-schema ()
   (dolist (row szum-llm-catalog)

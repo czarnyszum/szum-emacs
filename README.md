@@ -49,7 +49,7 @@ Restart Emacs, or `M-x load-file` the init file. This checkout ships no
 autoloads file; your package manager may generate one from the
 `;;;###autoload` cookies, but loading the command files explicitly always
 works. Check the load with `(featurep 'szum-instruments)` and
-`(length (szum-llm-model-ids))`; the latter is `15`.
+`(length (szum-llm-model-ids))`; the latter is `16`.
 
 No keybindings are installed. For example:
 
@@ -93,7 +93,7 @@ secret name:
 | `routerai-openai` | OpenAI Chat Completions | `https://routerai.ru/api/v1` | `ROUTERAI_API_KEY` |
 | `moonshotai` | OpenAI Chat Completions | `https://api.moonshot.ai/v1` | `KIMI_K3` |
 
-`szum-llm-models` holds 15 selectable rows. A row names a provider and carries
+`szum-llm-models` holds 16 selectable rows. A row names a provider and carries
 the wire model id, output ceiling, context window and reasoning ladder; the
 provider supplies format, endpoint and credentials. `:max-output-tokens` is
 the normal completion ceiling; `:max-tokens` is the fallback for a row without
@@ -103,10 +103,10 @@ one. Optional fields may be absent.
 | --- | --- |
 | `deepseek-official` | `deepseek-flash` |
 | `routerai-anthropic` | `opus-5.5`, `fable-5.2`, `sonnet-5.5` |
-| `routerai-openai` | `astra-6.2`, `sol-6.2`, `qwen4-max`, `glm-5.3`, `glm-5.4`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.8-flash`, `grok-4.7` |
+| `routerai-openai` | `astra-6.2`, `astra-6.3`, `sol-6.2`, `qwen4-max`, `glm-5.3`, `glm-5.4`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.8-flash`, `grok-4.7` |
 | `moonshotai` | `kimi-k3`, `kimi-k3.1-pro` |
 
-Fourteen rows are generated from the shared
+Fifteen rows are generated from the shared
 [szum-dsh](https://github.com/czarnyszum/szum-dsh) catalog; the DeepSeek row
 is hand-written. Regenerate with `make catalog` (or
 `SZUM_CATALOG=/path/to/kz-pure-models.json make catalog`); the generated
@@ -125,7 +125,7 @@ provider's field name; it is never omitted. A reply truncated at the granted
 budget is never applied.
 
 A model with reasoning has an ordered ladder (`minimal` … `max`) and a
-`:reasoning-highest` level: `max` on 11 rows, `high` on the three Gemini rows.
+`:reasoning-highest` level: `max` on 12 rows, `high` on the three Gemini rows.
 Every command that uses a model prompts for one of its levels, starting at
 `szum-llm-reasoning-default` (`max` by default), except `szum-send`, which
 replays the draft's stored level. Reasoning materially improves
@@ -320,7 +320,7 @@ extension; other text commands do not detect a language.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `szum-llm-models` | 15 entries | Model registry |
+| `szum-llm-models` | 16 entries | Model registry |
 | `szum-llm-model-default` | `nil` | Pinned default; nil uses the most recent model |
 | `szum-llm-reasoning-default` | `"max"` | Only the preselected value in every command's reasoning prompt; a model that advertises none is never prompted |
 | `szum-llm-credentials-file` | `~/.dsh/.credentials.yaml` | Secret store |

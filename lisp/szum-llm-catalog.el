@@ -38,6 +38,15 @@
      :max-output-tokens 200000
      :reasoning-levels ("low" "medium" "high" "xhigh" "max")
      :reasoning-highest "max")
+    ("astra-6.3"
+     :label "astra-6.3"
+     :provider "routerai-openai"
+     :model "openai/gpt-6.3-astra"
+     :max-tokens 32768
+     :context-window 1050000
+     :max-output-tokens 128000
+     :reasoning-levels ("low" "medium" "high" "xhigh" "max")
+     :reasoning-highest "max")
     ("qwen4-max"
      :label "qwen4-max"
      :provider "routerai-openai"
