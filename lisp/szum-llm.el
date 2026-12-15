@@ -382,6 +382,60 @@ build has one; a build without native JSON falls back to `szum-llm-parse-json'."
                 ""))
     (_ (error "szum-llm: unknown API format %S" format))))
 
+(defun szum-llm--content-text (value)
+  "Return the text carried by VALUE, or the empty string.
+VALUE is a string or a list of parts; a part may be a string or an alist
+carrying text, thinking or summary.  Used for reasoning fields whose shape
+differs between providers."
+  (cond
+   ((stringp value) value)
+   ((listp value)
+    (mapconcat
+     (lambda (part)
+       (cond
+        ((stringp part) part)
+        ((listp part)
+         (or (alist-get 'text part)
+             (alist-get 'thinking part)
+             (alist-get 'summary part)
+             ""))
+        (t "")))
+     value ""))
+   (t "")))
+
+(defun szum-llm--first-text (values)
+  "Return the first non-empty text of VALUES, or nil."
+  (while (and values (string-empty-p (szum-llm--content-text (car values))))
+    (setq values (cdr values)))
+  (when values
+    (szum-llm--content-text (car values))))
+
+(defun szum-llm-extract-reasoning (format response)
+  "Extract the assistant reasoning from RESPONSE for wire FORMAT.
+
+Return nil when RESPONSE carries no reasoning.  Anthropic Messages report it
+in thinking content blocks; OpenAI Chat Completions report it in the
+message's reasoning_content or reasoning field."
+  (pcase format
+    ('openai
+     (let* ((choices (alist-get 'choices response))
+            (message (alist-get 'message (car choices))))
+       (szum-llm--first-text
+        (list (alist-get 'reasoning_content message)
+              (alist-get 'reasoning message)))))
+    ('anthropic
+     (let ((reasoning
+            (mapconcat
+             (lambda (block)
+               (if (equal (alist-get 'type block) "thinking")
+                   (szum-llm--content-text (alist-get 'thinking block))
+                 ""))
+             (alist-get 'content response)
+             "")))
+       (unless (string-empty-p reasoning)
+         reasoning)))
+    (_ (error "szum-llm: unknown API format %S" format))))
+
 (defun szum-llm-extract-error (body status)
   "Describe an HTTP STATUS failure whose response body is BODY."
   (let ((message (ignore-errors
@@ -635,7 +689,8 @@ and :stopped."
 (defun szum-llm--interpret-response (format status response-body)
   "Classify a transport reply.
 
-Return (ok . PLIST) carrying :text, :stop, :outcome and :format, or
+Return (ok . PLIST) carrying :text, :reasoning, :stop, :outcome and :format,
+or
 \(error . MESSAGE).  A body that is not JSON, an empty body, or a redirect
 becomes an error rather than a signal: this runs inside the process
 sentinel, where a signal would strand the caller's callbacks."
@@ -647,6 +702,7 @@ sentinel, where a signal would strand the caller's callbacks."
         (let* ((body (szum-llm--strip-bom response-body))
                (json (szum-llm-parse-json body))
                (answer (szum-llm-extract-text format json))
+               (reasoning (szum-llm-extract-reasoning format json))
                (outcome (szum-llm-response-outcome format json)))
           (cond
            ((alist-get 'error json)
@@ -657,6 +713,7 @@ sentinel, where a signal would strand the caller's callbacks."
                           (truncate-string-to-width body 300 nil nil "..."))))
            (t
             (cons 'ok (list :text answer
+                            :reasoning reasoning
                             :stop (szum-llm-stop-reason format json)
                             :outcome outcome
                             :format format)))))
@@ -777,7 +834,8 @@ error body to the caller.  curl also gives the request a real timeout."
 (defun szum-llm-complete (spec system text on-success on-error)
   "Ask the model described by SPEC to answer SYSTEM plus user TEXT.
 
-ON-SUCCESS receives a plist with :text, :stop, :outcome and :format;
+ON-SUCCESS receives a plist with :text, :reasoning, :stop, :outcome and
+:format;
 ON-ERROR receives a message string.  Both run after this function returns,
 except when the request cannot be built (a missing or malformed secret) or
 the transport rejects it synchronously."

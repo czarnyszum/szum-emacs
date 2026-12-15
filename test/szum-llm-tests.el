@@ -102,6 +102,38 @@
                    "{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"tool_use\",\"id\":\"x\"},{\"type\":\"text\",\"text\":\"b\"}]}"))
                  "ab")))
 
+(ert-deftest szum-llm-test-extract-reasoning-anthropic ()
+  (should (equal
+           (szum-llm-extract-reasoning
+            'anthropic
+            (szum-llm-parse-json
+             "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"think a\"},{\"type\":\"text\",\"text\":\"answer\"},{\"type\":\"thinking\",\"thinking\":\"think b\"}]}"))
+           "think athink b"))
+  (should-not
+   (szum-llm-extract-reasoning
+    'anthropic
+    (szum-llm-parse-json
+     "{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}"))))
+
+(ert-deftest szum-llm-test-extract-reasoning-openai ()
+  (should (equal
+           (szum-llm-extract-reasoning
+            'openai
+            (szum-llm-parse-json
+             "{\"choices\":[{\"message\":{\"content\":\"answer\",\"reasoning_content\":\"thinking\"}}]}"))
+           "thinking"))
+  (should (equal
+           (szum-llm-extract-reasoning
+            'openai
+            (szum-llm-parse-json
+             "{\"choices\":[{\"message\":{\"content\":\"answer\",\"reasoning\":\"thinking\"}}]}"))
+           "thinking"))
+  (should-not
+   (szum-llm-extract-reasoning
+    'openai
+    (szum-llm-parse-json
+     "{\"choices\":[{\"message\":{\"content\":\"answer\"}}]}"))))
+
 (ert-deftest szum-llm-test-extract-error ()
   (let ((message (szum-llm-extract-error
                   "{\"error\":{\"message\":\"invalid api key\",\"type\":\"authentication_error\"}}"
@@ -240,6 +272,17 @@ STOP nil means the response reports no stop reason."
     (should (eq (plist-get result :outcome) :truncated))
     ;; Truncation is encoded once, in :outcome.
     (should-not (plist-get result :truncated))))
+
+(ert-deftest szum-llm-test-interpret-carries-reasoning ()
+  (let* ((body (json-encode
+                `(("content" . ((("type" . "thinking")
+                                 ("thinking" . "THINKING"))
+                                (("type" . "text")
+                                 ("text" . "hi"))))
+                  ("stop_reason" . "end_turn"))))
+         (result (cdr (szum-llm--interpret-response 'anthropic 200 body))))
+    (should (equal (plist-get result :text) "hi"))
+    (should (equal (plist-get result :reasoning) "THINKING"))))
 
 (ert-deftest szum-llm-test-catalog-size ()
   (should (= 15 (length szum-llm-catalog))))

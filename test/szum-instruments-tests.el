@@ -394,11 +394,43 @@ send returns first and the reply is applied afterwards."
                (should (buffer-modified-p))
                ;; The pin's overlay wrapped the replacement by itself.
                (should (equal (szum-pin-text goal) "DEFINE goal body2"))
-               (should (equal (with-temp-buffer
+              (should (equal (with-temp-buffer
                                 (insert-file-contents file)
                                 (buffer-string))
                               "DEFINE goal body\n"))))))
         (set-buffer-modified-p nil))))
+
+(ert-deftest szum-instruments-test-refused-reply-shows-reasoning ()
+  ;; A rejected reply is shown with its reasoning, so the tokens the model
+  ;; spent thinking are not lost with the discarded answer.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "body = szum-hole \"compute it\"\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((goal (szum-instruments-tests--add-pin 'goal 1)))
+              (szum-instruments-tests--with-transport
+               (lambda (_url _headers _body on-success _on-error)
+                 (funcall on-success
+                          200
+                          (json-encode
+                           `(("content" . ((("type" . "thinking")
+                                            ("thinking" . "THINKING"))
+                                           (("type" . "text")
+                                            ("text" . "{\"edits\":[]}"))))
+                             ("stop_reason" . "end_turn")))))
+               (szum-test-with-messages
+                (szum-instruments-send 'fill (szum-pin-id goal)
+                                       "opus-5.5" "high")))
+              (should (equal (buffer-string)
+                             "body = szum-hole \"compute it\"\n"))
+              (should (string-match-p "could not apply"
+                                      (or szum-test-last-message "")))
+              (let ((result (szum-instruments-tests--result-text)))
+                (should result)
+                (should (equal result
+                               "THINKING\n\n{\"edits\":[]}")))))
+        (set-buffer-modified-p nil)))))
 
 (ert-deftest szum-instruments-test-reasoning-threaded ()
   ;; The explicit reasoning argument reaches the wire and is stored so a

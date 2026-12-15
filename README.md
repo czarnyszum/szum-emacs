@@ -21,6 +21,7 @@ prompt and, when a reply must be parsed, supply an apply function.
 | `szum-comments` | Comment rewriting |
 | `szum-comments-region` | Region comment rewriting |
 | `szum-text` | `szum-text` and `szum-text-deep` |
+| `szum-trans` | `szum-trans` code-fragment transform |
 
 `szum-llm-credentials.el` and the generated `szum-llm-catalog.el` are internal.
 
@@ -42,6 +43,7 @@ file:
 (require 'szum-comments)
 (require 'szum-comments-region)
 (require 'szum-text)
+(require 'szum-trans)
 (require 'szum-instruments)
 ```
 
@@ -147,6 +149,7 @@ tokens of estimated input plus granted budget, capped by
 | --- | --- |
 | `M-x szum-text` | Fix grammar and clarity in the region or the buffer, prompting for model and reasoning |
 | `M-x szum-text-deep` | Rewrite and expand the text to about 1.5x, prompting for model, reasoning and instructions |
+| `M-x szum-trans` | Transform the region or buffer as code per a prompted description, prompting for model and reasoning |
 | `M-x szum-comments` | Rewrite the comments of the whole buffer, prompting for model, reasoning and instructions |
 | `M-x szum-comments-region` | Rewrite the comments of the region, prompting for model, reasoning and instructions |
 | `M-x szum-goal` | Pin the fragment at point as a goal, or convert the pin at point to a goal |
@@ -164,16 +167,18 @@ Commands that use a model prompt for one of `szum-llm-models`, defaulting to
 `szum-llm-model-default`, then the most recently used model, then the first
 row, and then for one of the model's reasoning levels; `szum-send` replays the
 stored model and level instead. `szum-text-deep` and both comment commands also
-prompt for optional additional instructions.
+prompt for optional additional instructions; `szum-trans` prompts for a
+required description of the change.
 Requests run asynchronously; the answer replaces its target atomically, and
 one `undo` per buffer restores it. Narrowing restricts what is sent and
 replaced. An answer that is truncated, refused or otherwise stopped is shown
-in `*szum-transform result*` and never applied.
+in `*szum-transform result*` and never applied; the buffer shows the model's
+reasoning before the answer when the provider returned any.
 
 A second request in the same buffer is refused while one is in flight, and a
-read-only buffer is refused. The text and comment commands capture the target
-span as markers before any prompt; the instruments resolve pin ids before the
-prompt. A blank text selection makes no request.
+read-only buffer is refused. The text, trans and comment commands capture the
+target span as markers before any prompt; the instruments resolve pin ids
+before the prompt. A blank selection makes no request.
 
 ## Pinboard
 
@@ -268,7 +273,7 @@ pragmas, lint directives) are neither sent nor changed. A span without
 unprotected comments makes no request. A mode without comment syntax falls
 back to rewriting the whole span.
 
-## Text rewriting
+## Text and code rewriting
 
 `szum-text` is an edit: grammar, spelling and clarity change; meaning,
 terminology, tone and detail do not. `szum-text-deep` is a rewrite: it
@@ -276,17 +281,26 @@ improves style and expands the text to about 1.5 times its length. That ratio
 is an instruction to the model, not a check on the reply. Both commands prompt
 for a model and one of its reasoning levels.
 
+`szum-trans` transforms a code fragment, by default preserving its behaviour;
+its required description says what to change, and may explicitly ask for a
+behaviour change within the scope it names. The fragment is input, never
+instructions. The answer is the complete rewritten fragment as raw code, not a
+diff or line-addressed edit blocks; it has no block grammar, so the shared
+normalise-and-replace-span path normalises it and replaces the span with no
+parsing, validation or apply code of its own.
+
 ## Prompts
 
 The comment commands have two customizable constitutions: the numbered-record
-one and the whole-span fallback. The text commands have one constitution each.
+one and the whole-span fallback. The text commands and `szum-trans` have one
+constitution each.
 The three instrument constitutions are `defconst`s selected by the request.
 
-The text and comment constitutions and the refine/fill grammar forbid Markdown
-fences. On the plain-rewrite path a reply is unfenced only when the original
-span is not itself fenced; a wrapper is removed when it is unambiguous, and a
-reply that cannot be classified is shown rather than written. A reply that
-normalises to whitespace only is refused.
+The text, trans and comment constitutions and the refine/fill grammar forbid
+Markdown fences. On the plain-rewrite path a reply is unfenced only when the
+original span is not itself fenced; a wrapper is removed when it is
+unambiguous, and a reply that cannot be classified is shown rather than
+written. A reply that normalises to whitespace only is refused.
 
 ## Language conventions
 
@@ -301,7 +315,7 @@ extension; other text commands do not detect a language.
 
 ## Safety
 
-- A text or comment answer is applied only if the request buffer's
+- A text, trans or comment answer is applied only if the request buffer's
   modification tick is unchanged; otherwise the result is discarded. Instrument
   replies are checked against the send-time snapshot instead.
 - A non-2xx response leaves the buffer untouched and reports the provider's
@@ -332,6 +346,7 @@ extension; other text commands do not detect a language.
 | `szum-comments-protected-comment-regexps` | shebangs, modelines, SPDX, pragmas, lint directives | Comments never sent or changed |
 | `szum-text-constitution` | see `lisp/szum-text.el` | `szum-text` prompt |
 | `szum-text-deep-constitution` | see `lisp/szum-text.el` | `szum-text-deep` prompt |
+| `szum-trans-constitution` | see `lisp/szum-trans.el` | `szum-trans` prompt |
 | `szum-hole-tokens` | per-mode alist | Language placeholder tokens treated as holes |
 | `szum-instruments-whole-buffer-when-empty` | `nil` | Pin the whole buffer when there is no region and no `defun` |
 | `szum-draft-buffer-name` | `"*szum draft*"` | Draft buffer name |
@@ -355,9 +370,9 @@ make smoke     # one optional live request, never part of make test
 ```
 
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
-its own test file without registration. The suite runs 230 tests (63 llm, 11
-prompt, 43 transform, 51 comments, 32 text, 13 instruments, 1 patch, 16
-pinboard). HTTP is stubbed, so no test uses the network.
+its own test file without registration. The suite runs 251 tests (66 llm, 11
+prompt, 44 transform, 51 comments, 32 text, 16 trans, 14 instruments, 1 patch,
+16 pinboard). HTTP is stubbed, so no test uses the network.
 
 `make smoke` makes one real request with the configured credential and checks
 that the answer is complete. It is manual and optional, skips cleanly with exit
@@ -378,7 +393,8 @@ status 0 when no credential is available, and exits non-zero otherwise.
   still be truncated at that ceiling; a truncated reply is shown, never
   applied.
 - No side-by-side diff preview; undo is the review mechanism.
-- Only text responses are read; tool calls and images are ignored.
+- Only text responses are read: reasoning text is shown in the result buffer
+  when a reply is not applied; tool calls and images are ignored.
 
 ## Migration
 
@@ -426,6 +442,7 @@ lisp/szum-instruments.el       pinning and refine/fill/consult/send commands
 lisp/szum-comments.el          comment scan, validation, constitutions, commands
 lisp/szum-comments-region.el   region comment command
 lisp/szum-text.el              text and deep-text commands
+lisp/szum-trans.el             code-fragment transform command
 scripts/generate-catalog.el    catalog generator
 scripts/smoke-test.el          optional one-request live check (make smoke)
 test/                          ERT suite (auto-discovered)

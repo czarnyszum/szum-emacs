@@ -181,13 +181,13 @@ silently dropped."
                      command granted)
             (szum-transform-show-result
              command
-             (string-trim (or (plist-get result :text) ""))
+             (szum-transform--result-text result)
              (format "truncated at %d tokens" granted))))
          ((not (szum-llm-acceptable-p result))
           (setq szum-transform--pending nil)
           (szum-transform-show-result
            command
-           (string-trim (or (plist-get result :text) ""))
+           (szum-transform--result-text result)
            (pcase (plist-get result :outcome)
              (:refused "model refused")
              (:stopped (format "stop reason %s" (plist-get result :stop)))
@@ -214,9 +214,22 @@ A non-empty string returned by the apply function is reported in place of
        (let ((reason (error-message-string apply-error)))
          (szum-transform-show-result
           command
-          (string-trim (or (plist-get result :text) ""))
+          (szum-transform--result-text result)
           (format "could not apply: %s" reason))
          (message "%s: could not apply the answer (%s)" command reason))))))
+
+(defun szum-transform--result-text (result)
+  "Return the complete reply in RESULT for the result buffer.
+
+The provider's reasoning, when present, precedes the answer separated by a
+blank line.  Only the answer is returned when the provider reported no
+reasoning, so a reply without it is shown unchanged."
+  (let ((reasoning (string-trim (or (plist-get result :reasoning) "")))
+        (answer (string-trim (or (plist-get result :text) ""))))
+    (cond
+     ((string-empty-p reasoning) answer)
+     ((string-empty-p answer) reasoning)
+     (t (concat reasoning "\n\n" answer)))))
 
 (defun szum-transform--default-apply (context)
   "Return the default apply function for CONTEXT.

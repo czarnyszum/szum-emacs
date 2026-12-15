@@ -256,6 +256,37 @@ TRANSPORT becomes the value of `szum-llm-http-function'."
                   ("tool_use" . "stop reason tool_use")))
     (szum-transform-tests--assert-not-applied (car case) (cdr case))))
 
+(ert-deftest szum-transform-test-result-shows-reasoning ()
+  ;; The result buffer shows everything the model returned, including the
+  ;; reasoning that `szum-llm-extract-text' does not put in :text.
+  (with-temp-buffer
+    (insert "source")
+    (szum-test-clean-result-buffer)
+    (szum-transform-tests--with-transport
+     (lambda (_url _headers _body on-success _on-error)
+       (funcall on-success
+                200
+                (json-encode
+                 `(("content" . ((("type" . "thinking")
+                                  ("thinking" . "THINKING"))
+                                 (("type" . "text")
+                                  ("text" . "{\"edits\":[]}"))))
+                   ("stop_reason" . "end_turn")))))
+     (szum-transform-run
+      (point-min) (point-max)
+      (szum-transform-tests--task
+       "test-command"
+       (lambda (_text) (error "cannot apply")))))
+    (should (equal (buffer-string) "source"))
+    (should-not szum-transform--pending)
+    (let ((result (get-buffer "*szum-transform result*")))
+      (should result)
+      (with-current-buffer result
+        (should (equal (buffer-string)
+                       "THINKING\n\n{\"edits\":[]}"))
+        (should (string-match-p "could not apply"
+                                header-line-format))))))
+
 ;;; Synchronous refusals
 
 (ert-deftest szum-transform-test-error-callback-keeps-buffer ()
