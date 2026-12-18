@@ -15,9 +15,10 @@ prompt and, when a reply must be parsed, supply an apply function.
 | `szum-transform` | Async span runner, stale guard, atomic apply, result buffer, cancel |
 | `szum-pinboard` | Session-only pins as overlays in their source buffers |
 | `szum-draft` | Draft rendering and `szum-draft-mode` |
-| `szum-holes` | Hole marker, per-mode hole tokens, hole scanning |
-| `szum-patch` | Edit-block parsing, validation and atomic apply |
-| `szum-instruments` | Pin commands and refine/fill/consult/send |
+| `szum-holes` | `szumHole` marker, per-mode hole tokens, hole scanning |
+| `szum-specs` | `szumSpec`/`szumDenial` goal-block scanner |
+| `szum-patch` | Edit-block and solve-reply parsing, validation and atomic apply |
+| `szum-instruments` | Pin commands and refine/fill/consult/solve/send |
 | `szum-comments` | Comment rewriting |
 | `szum-comments-region` | Region comment rewriting |
 | `szum-text` | `szum-text` and `szum-text-deep` |
@@ -158,6 +159,7 @@ tokens of estimated input plus granted budget, capped by
 | `M-x szum-refine` | Decompose one or more goals into subgoals; unimplemented bodies become holes |
 | `M-x szum-fill` | Fill the holes of one or more goals with code |
 | `M-x szum-consult` | Answer a question about one or more goals, without editing |
+| `M-x szum-solve` | Solve goal pins into code, subgoals or a denial |
 | `M-x szum-send` | Retry or re-send the request stored in the draft |
 | `M-x szum-clear` | Remove every goal pin, every context pin, or all pins |
 | `M-x szum-transform-cancel` | Abandon the request in flight in this buffer |
@@ -194,7 +196,7 @@ request names can change. Two pins in one buffer never overlap and never
 touch, so a goal cannot nest inside a context pin: pin the inner statement as
 the goal. Pinning an overlapping or touching region is refused.
 
-The pinboard subsystem has eight commands, all listed above. The pinning
+The pinboard subsystem has nine commands, all listed above. The pinning
 commands take the active region, else the `defun` at point, else the whole
 buffer when `szum-instruments-whole-buffer-when-empty` is non-nil. With no
 active region and point inside a pin, they convert that pin's kind in place,
@@ -205,13 +207,16 @@ They render the draft and show it; every pinboard change refreshes it.
 confirmation, reports the count and shows the refreshed draft; with none of
 that kind it only messages. An empty pinboard renders as `0 pins`.
 
-`refine`, `fill` and `consult` change no pins and may name several goals. They
-resolve the target before prompting and re-render the draft before sending.
-Without a prefix the target is the pin at point in the draft or a source
-buffer, else one chosen with completion; `C-u` names every goal, `C-u C-u`
-selects several. Every explicitly named fill goal must have a hole; `C-u`
-skips goals without one. All three then select the model and prompt for its
-reasoning level.
+`refine`, `fill`, `consult` and `solve` resolve the target before prompting
+and re-render the draft before sending. Without a prefix the target is the pin
+at point in the draft or a source buffer, else one chosen with completion;
+`C-u` names every goal, `C-u C-u` selects several. `refine`, `fill` and
+`consult` change no pins and may name several goals; for fill, every
+explicitly named goal must have a hole and `C-u` skips goals without one.
+`szum-solve` targets goal pins only, includes every pinned context fragment
+automatically; every explicitly named solve pin must have an active goal, and
+`C-u` skips goal pins with no active goal. All four then select the model and
+prompt for its reasoning level.
 
 ## Draft and reply protocol
 
@@ -219,8 +224,12 @@ The draft is rebuilt from the live pins at every send and displayed read-only.
 Its context header is `@@ szum pin <id> context <file>:<a>-<b>`; its goal
 header is `@@ szum pin <id> goal <file>:<a>-<b> (<n> lines)`, and each goal line
 is written `<k>|<text>`. `g` re-renders and `q` quits the window. The system
-prompt is one of three `defconst` constitutions — refine, fill, consult —
-chosen by the request; it is not customizable.
+prompt is one of four `defconst` constitutions — refine, fill, consult, solve
+— chosen by the request; it is not customizable.
+
+A hole is `szumHole` followed by a double-quoted description on the same line,
+or one of the mode's placeholder tokens (`szum-hole-tokens`). `refine` writes
+`szumHole`; `fill` finds both.
 
 A `refine` or `fill` reply is one JSON object:
 
@@ -235,7 +244,18 @@ multi-line range and is omitted for a single line. `insert` puts its lines
 after `from`, where `0` means before line 1; `delete` carries no `lines` (or
 an empty array). `lines` is an array of strings, one per line: `""` is a blank
 line, and a string must not contain a newline. A Markdown fence around the
-object and prose around it are tolerated.
+object and prose around it are tolerated; the parser starts at the first `{`.
+
+A `fill` reply may also carry an `impossible` array:
+
+```json
+{"impossible": [{"pin": 4, "line": 3, "reason": "<why>"}]}
+```
+
+Each entry names one listed hole line of a named goal and gives the reason it
+cannot be filled. A reply may carry `edits`, `impossible`, or both, and may
+carry only `impossible` when nothing can be filled; it never both edits and
+reports the same line impossible.
 
 The text form remains accepted as a fallback: an edit header
 `@@ szum pin <id> replace|insert|delete <line-or-range>`, the content lines,
@@ -244,11 +264,110 @@ then a mandatory `@@ szum end`.
 Line numbers are 1-based within the pin, as sent. The whole reply is validated
 before any edit: a block on a read-only or unknown pin, a goal the request
 does not name, a line outside the fragment, an overlapping range, malformed
-JSON, or a text reply without `@@ szum end` leaves every buffer untouched and
-shows the reply in `*szum-transform result*`. At apply time each edited goal's
-live text must equal its send-time snapshot, else the reply is stale; a fill
-may replace only a line that held a hole at send. A `consult` answer is not
-parsed and is shown in `*szum consult*`.
+JSON (including duplicate object keys), or a text reply without `@@ szum end`
+leaves every buffer untouched and shows the reply in
+`*szum-transform result*`. An `impossible` entry that does
+not name a listed hole line of a named fill goal, or that names a line the
+same reply also edits, refuses the whole reply the same way. At apply time each
+goal the reply names must have live text equal to its send-time snapshot, else
+the reply is stale; a fill may replace only a line that held a hole at send. A
+fill reply may fill some lines and report others impossible: the reported
+lines are not edited, and the reasons and unfilled holes are reported in the
+command message. A `consult` answer is not parsed and is shown in
+`*szum consult*`.
+
+## Solve
+
+`szum-solve` resolves goal pins into code, decompositions or narrow denials.
+All pinned context fragments are included in the draft automatically and are
+never target-selected. Selecting a goal pin targets every active goal block in
+it; solving one block of a multi-block pin on its own is not a mode. A solve
+target pin must span whole lines: its start must be at a line beginning, and
+its end must be at a line boundary — the start of a line after a newline,
+immediately before `\n` or a full `\r\n`, or EOF. A pin whose start or end falls
+inside a line is refused.
+
+A goal pin with no line that is exactly `szumSpec` is one whole-pin goal.
+Otherwise the text before the first `szumSpec` line is fixed read-only preamble,
+and each column-0 line exactly `szumSpec` starts a goal block that runs to the
+next `szumSpec` line or the pin's end. In a marked pin, blank lines after a
+block's last non-blank line, before the next `szumSpec` line or pin end, are
+separators left in place: `code` and `decompose` replace the block from its
+`szumSpec` marker through its last non-blank line, and `deny` inserts its block
+before those separators. On a whole-pin target, `code` and `decompose` replace
+the whole pin and `deny` appends. A block containing an exact `szumDenial` line
+is read-only and inactive. In the draft, the `<k>|` gutter is not part of the
+text: `szumSpec` and `szumDenial` match only what follows the gutter.
+
+The request body numbers every active target of the selected goal pins in
+draft order:
+
+```
+Request: solve.
+Targets:
+1. pin 7, szumSpec line 4
+2. pin 9, whole pin
+```
+
+`szumSpec line N` is the fragment's 1-based line number as sent and shown by
+the draft gutter; `whole pin` appears only for a pin with no `szumSpec` line.
+
+A `solve` reply is one JSON object with a `results` array, one result per
+target in any order:
+
+```json
+{"results": [
+  {"goal": 1, "action": "code", "lines": ["(defun f () 1)"]},
+  {"goal": 2, "action": "decompose",
+   "specs": [["first child spec"], ["second child spec"]]},
+  {"goal": 3, "action": "deny", "reason": "<why>", "fix": "<optional fix>"}
+]}
+```
+
+`goal` is the target number. Each result carries only the fields of its
+`action`; `lines` and every `specs` entry are arrays of strings, one per line,
+with no newline inside a string and at least one non-blank line, and `specs`
+holds 2 to 5 entries. `reason` is a non-blank single-line string; `fix` is
+optional and non-blank.
+
+- `code` replaces the target block with `lines`. A marked block's `szumSpec`
+  header disappears, and the original goal text is discarded, so the result
+  reproduces any definitions, types, imports or snippets it needs.
+- `decompose` replaces the target with 2 to 5 child `szumSpec` blocks, one per
+  `specs` entry; each child is a self-contained spec of one or more lines.
+  Complex children may decompose later; a definition siblings share goes in
+  one spec and is referenced, never duplicated or restated.
+- `deny` keeps the original target text and, before any trailing blank
+  separators, inserts a blank line, a `szumDenial` line, the reason, and an
+  optional `Fix: <fix>` line. Denial is for a contradiction, material
+  ambiguity or missing required contract, or an impossible reserved-marker
+  line, not for size, difficulty, style, or an optional context with a
+  conventional default.
+
+Within one marked goal pin, by target line order, `code` must precede
+`decompose`: if a `code` target's `szumSpec` line is after a `decompose`
+target's line in the same pin, the whole reply is refused before any edit.
+Result order is irrelevant; `code` before `decompose` and `decompose` before
+`deny` are allowed.
+
+The whole reply is refused before any edit on a malformed object (including
+duplicate JSON object keys), a missing, extra, duplicate or invalid target, a
+wrong field, type or count, or any output line that is exactly `szumSpec` or
+`szumDenial`; a target pin whose live text differs from its send-time snapshot
+is stale and refused. The reply is shown in `*szum-transform result*`. As with
+refine and fill, prose around the object and one Markdown fence are tolerated;
+extraction starts at the first `{`, so leading prose must not contain one. There
+is no text fallback: a text-header reply is rejected even if it contains JSON.
+Truncated and refused provider replies are never applied.
+
+`code` and `decompose` consume the target goal; `deny` marks it denied. When a
+goal pin has no active goal left, `szum-solve` converts it from goal to context,
+and the generated code or `szumDenial` block remains on the pinboard as
+read-only context. The command message reports the non-zero clauses `solved N`,
+`decomposed N into M subgoals` and `denied N` in that order, joined by `, `.
+`szum-send` replays the stored request, model and reasoning level and
+revalidates the targets; a pin converted to context or left without an active
+goal makes the replay signal an error instead of shrinking the set.
 
 ## Comment rewriting
 
@@ -294,11 +413,11 @@ parsing, validation or apply code of its own.
 The comment commands have two customizable constitutions: the numbered-record
 one and the whole-span fallback. The text commands and `szum-trans` have one
 constitution each.
-The three instrument constitutions are `defconst`s selected by the request.
+The four instrument constitutions are `defconst`s selected by the request.
 
-The text, trans and comment constitutions and the refine/fill grammar forbid
-Markdown fences. On the plain-rewrite path a reply is unfenced only when the
-original span is not itself fenced; a wrapper is removed when it is
+The text, trans and comment constitutions and the refine/fill/solve grammars
+forbid Markdown fences. On the plain-rewrite path a reply is unfenced only
+when the original span is not itself fenced; a wrapper is removed when it is
 unambiguous, and a reply that cannot be classified is shown rather than
 written. A reply that normalises to whitespace only is refused.
 
@@ -370,9 +489,10 @@ make smoke     # one optional live request, never part of make test
 ```
 
 `test/run-tests.el` loads every `test/szum-*-tests.el`, so a new module adds
-its own test file without registration. The suite runs 251 tests (66 llm, 11
-prompt, 44 transform, 51 comments, 32 text, 16 trans, 14 instruments, 1 patch,
-16 pinboard). HTTP is stubbed, so no test uses the network.
+its own test file without registration. The suite runs 340 tests (69 llm, 11
+prompt, 44 transform, 51 comments, 32 text, 16 trans, 21 instruments, 17
+solve, 18 specs, 1 patch, 44 patch-solve, 16 pinboard). HTTP is stubbed, so no
+test uses the network.
 
 `make smoke` makes one real request with the configured credential and checks
 that the answer is complete. It is manual and optional, skips cleanly with exit
@@ -401,6 +521,8 @@ status 0 when no credential is available, and exits non-zero otherwise.
 - Commands renamed: `szum-insert-goal` → `szum-goal`, `szum-pin-region` →
   `szum-pin`, `szum-clear-pins` → `szum-clear`. The old names are unbound, so a
   stale keybinding fails with `void-function`.
+- The hole marker is a hard rename to `szumHole`: existing buffers that
+  contain the old `szum-hole` spelling no longer match.
 - `szum-comments-region` is no longer zero-arg; interactive use is unchanged.
 - The span commands take their model and level as arguments: `szum-text`,
   `szum-comments` and `szum-comments-region` are
@@ -436,9 +558,10 @@ lisp/szum-prompt.el            prompt assembly
 lisp/szum-transform.el         async span runner, atomic apply, result buffer, cancel
 lisp/szum-pinboard.el          session pins as overlays, location and description
 lisp/szum-draft.el             draft rendering and szum-draft-mode
-lisp/szum-holes.el             hole marker and per-mode hole tokens
-lisp/szum-patch.el             edit-block validation and atomic apply
-lisp/szum-instruments.el       pinning and refine/fill/consult/send commands
+lisp/szum-holes.el             szumHole marker and per-mode hole tokens
+lisp/szum-specs.el             goal-block scanner for szumSpec and szumDenial
+lisp/szum-patch.el             edit-block and solve validation and atomic apply
+lisp/szum-instruments.el       pinning and refine/fill/consult/solve/send commands
 lisp/szum-comments.el          comment scan, validation, constitutions, commands
 lisp/szum-comments-region.el   region comment command
 lisp/szum-text.el              text and deep-text commands

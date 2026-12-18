@@ -9,14 +9,15 @@
 ;;; Commentary:
 
 ;; A hole is a place in the goal fragment that the model is expected to fill.
-;; `refine' writes the language-independent marker `szum-hole', so a hole it
+;; `refine' writes the language-independent marker `szumHole', so a hole it
 ;; leaves behind is found in every language; `fill' also recognizes the
 ;; placeholder each language already uses, mapped from the major mode by
-;; `szum-hole-tokens'.
+;; `szum-hole-tokens'.  The spelling is a hard rename from `szum-hole', so
+;; buffers that still contain the old spelling no longer match.
 ;;
 ;; The scan is purely textual.  It never parses the language, so it also finds
 ;; a token inside a comment or a string literal; a token only has to be a
-;; whole word, which keeps `szum-holes' from matching `szum-hole'.  The result
+;; whole word, which keeps `szumHoles' from matching `szumHole'.  The result
 ;; is a list of plists, not buffer edits: the caller decides what to do with
 ;; the holes it finds and reports their descriptions in the request.
 ;;
@@ -33,13 +34,13 @@
   :group 'tools
   :prefix "szum-holes-")
 
-(defconst szum-hole-marker "szum-hole"
+(defconst szum-hole-marker "szumHole"
   "Language-independent marker for a hole.
 
 `refine' writes it into the goal fragment so that a later `fill' can find the
 hole in any language, without a syntax parser.  Unlike a language token it may
 carry a description: a string literal on the same line after the marker is
-that hole's task, as in `-- szum-hole \"reverse the list\"'.")
+that hole's task, as in `-- szumHole \"reverse the list\"'.")
 
 (defcustom szum-hole-tokens
   '((haskell-mode "undefined")
@@ -154,8 +155,8 @@ it on the same line.  Return nil for any other token."
 TOKENS is a list of token strings, typically the value returned by
 `szum-hole-tokens-for'.  A token matches where TEXT has that exact string and
 the characters immediately around it are not word constituents ([[:alnum:]_])
-or one of them is an edge of TEXT, so `szum-holes' does not match
-`szum-hole'.  A `szum-hole-marker' match also carries the first string literal
+or one of them is an edge of TEXT, so `szumHoles' does not match
+`szumHole'.  A `szum-hole-marker' match also carries the first string literal
 after it on the same line as its :description; a language token never does.
 
 Each result is a plist:

@@ -404,7 +404,7 @@ send returns first and the reply is applied afterwards."
   ;; A rejected reply is shown with its reasoning, so the tokens the model
   ;; spent thinking are not lost with the discarded answer.
   (szum-instruments-tests--with-workspace
-      '(("main.el" . "body = szum-hole \"compute it\"\n"))
+      '(("main.el" . "body = szumHole \"compute it\"\n"))
     (let ((buffer (szum-instruments-tests--open)))
       (unwind-protect
           (with-current-buffer buffer
@@ -423,7 +423,7 @@ send returns first and the reply is applied afterwards."
                 (szum-instruments-send 'fill (szum-pin-id goal)
                                        "opus-5.5" "high")))
               (should (equal (buffer-string)
-                             "body = szum-hole \"compute it\"\n"))
+                             "body = szumHole \"compute it\"\n"))
               (should (string-match-p "could not apply"
                                       (or szum-test-last-message "")))
               (let ((result (szum-instruments-tests--result-text)))
@@ -431,6 +431,180 @@ send returns first and the reply is applied afterwards."
                 (should (equal result
                                "THINKING\n\n{\"edits\":[]}")))))
         (set-buffer-modified-p nil)))))
+
+(ert-deftest szum-instruments-test-fill-impossible-report ()
+  ;; A fill reply may carry no edits and report a hole line it cannot fill
+  ;; with a reason.  Nothing is edited and the reason reaches the user.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "body = szumHole \"compute it\"\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((goal (szum-instruments-tests--add-pin 'goal 1)))
+              (szum-instruments-tests--with-transport
+               (szum-test-transport
+                'anthropic
+                (list (format
+                       "{\"impossible\":[{\"pin\":%d,\"line\":1,\"reason\":\"the type is not declared\"}]}"
+                       (szum-pin-id goal))))
+               (szum-test-with-messages
+                (szum-instruments-send 'fill (szum-pin-id goal)
+                                       "opus-5.5" "high")))
+              (should (equal (buffer-string)
+                             "body = szumHole \"compute it\"\n"))
+              (should (string-match-p "model reports impossible"
+                                      (or szum-test-last-message "")))
+              (should (string-match-p "the type is not declared"
+                                      (or szum-test-last-message "")))
+              (should-not (string-match-p "could not apply"
+                                          (or szum-test-last-message "")))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest szum-instruments-test-fill-edits-and-impossible ()
+  ;; A fill reply fills one hole and reports another impossible; the edit is
+  ;; applied and both the remaining hole and the reason are reported.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "first = szumHole \"one\"\nsecond = szumHole \"two\"\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((goal (szum-pinboard-add 'goal (point-min) (point-max))))
+              (szum-instruments-tests--with-transport
+               (szum-test-transport
+                'anthropic
+                (list (format
+                       "{\"edits\":[{\"pin\":%d,\"verb\":\"replace\",\"from\":1,\"lines\":[\"first = 1\"]}],\"impossible\":[{\"pin\":%d,\"line\":2,\"reason\":\"no definition of two\"}]}"
+                       (szum-pin-id goal) (szum-pin-id goal))))
+               (szum-test-with-messages
+                (szum-instruments-send 'fill (szum-pin-id goal)
+                                       "opus-5.5" "high")))
+              (should (equal (buffer-string)
+                             "first = 1\nsecond = szumHole \"two\"\n"))
+              (should (string-match-p "1 of 2 hole lines filled"
+                                      (or szum-test-last-message "")))
+              (should (string-match-p "line 2 still holds a hole"
+                                      (or szum-test-last-message "")))
+              (should (string-match-p "model reports impossible"
+                                      (or szum-test-last-message "")))
+              (should (string-match-p "no definition of two"
+                                      (or szum-test-last-message "")))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest szum-instruments-test-fill-impossible-must-name-hole ()
+  ;; An impossible entry that names a line which is not a hole refuses the
+  ;; whole reply, including a valid edit in the same reply.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "first = szumHole \"one\"\nsecond = plain\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((goal (szum-pinboard-add 'goal (point-min) (point-max))))
+              (let ((before (buffer-string)))
+                (szum-instruments-tests--with-transport
+                 (szum-test-transport
+                  'anthropic
+                  (list (format
+                         "{\"edits\":[{\"pin\":%d,\"verb\":\"replace\",\"from\":1,\"lines\":[\"first = 1\"]}],\"impossible\":[{\"pin\":%d,\"line\":2,\"reason\":\"not a hole\"}]}"
+                         (szum-pin-id goal) (szum-pin-id goal))))
+                 (szum-test-with-messages
+                  (szum-instruments-send 'fill (szum-pin-id goal)
+                                         "opus-5.5" "high")))
+                (should (equal (buffer-string) before))
+                (should (string-match-p "could not apply"
+                                        (or szum-test-last-message "")))
+                (should (string-match-p "not a hole line"
+                                        (or szum-test-last-message ""))))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest szum-instruments-test-fill-impossible-reason-required ()
+  ;; An impossible entry without a reason is a malformed reply.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "body = szumHole \"compute it\"\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((goal (szum-instruments-tests--add-pin 'goal 1)))
+              (let ((before (buffer-string)))
+                (szum-instruments-tests--with-transport
+                 (szum-test-transport
+                  'anthropic
+                  (list (format
+                         "{\"impossible\":[{\"pin\":%d,\"line\":1,\"reason\":\"  \"}]}"
+                         (szum-pin-id goal))))
+                 (szum-test-with-messages
+                  (szum-instruments-send 'fill (szum-pin-id goal)
+                                         "opus-5.5" "high")))
+                (should (equal (buffer-string) before))
+                (should (string-match-p "could not apply"
+                                        (or szum-test-last-message "")))
+                (should (string-match-p "reason"
+                                        (or szum-test-last-message ""))))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest szum-instruments-test-fill-impossible-stale-discarded ()
+  ;; A negative fill answer is checked like an edit reply: if the goal changed
+  ;; after the request, the reply is refused instead of reporting stale lines.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "body = szumHole \"compute it\"\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((goal (szum-instruments-tests--add-pin 'goal 1)))
+              (szum-instruments-tests--with-transport
+               (szum-instruments-tests--capturing-transport)
+               (szum-instruments-send 'fill (szum-pin-id goal)
+                                      "opus-5.5" "high")
+               (goto-char (point-min))
+               (end-of-line)
+               (insert "x")
+               (szum-test-with-messages
+                (funcall (car szum-instruments-tests--callbacks)
+                         200
+                         (szum-test-response-body
+                          'anthropic
+                          (format
+                           "{\"impossible\":[{\"pin\":%d,\"line\":1,\"reason\":\"no type\"}]}"
+                           (szum-pin-id goal)))))
+               (should (equal (buffer-string)
+                              "body = szumHole \"compute it\"x\n"))
+               (should (string-match-p "could not apply"
+                                       (or szum-test-last-message "")))
+               (should (string-match-p "changed after the request"
+                                       (or szum-test-last-message ""))))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest szum-instruments-test-refine-cannot-report-impossible ()
+  ;; Only a fill request lists hole lines, so a refine reply cannot declare
+  ;; one impossible.
+  (szum-instruments-tests--with-workspace
+      '(("main.el" . "DEFINE goal body\n"))
+    (let ((buffer (szum-instruments-tests--open)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((goal (szum-instruments-tests--add-pin 'goal 1)))
+              (let ((before (buffer-string)))
+                (szum-instruments-tests--with-transport
+                 (szum-test-transport
+                  'anthropic
+                  (list (format
+                         "{\"impossible\":[{\"pin\":%d,\"line\":1,\"reason\":\"no\"}]}"
+                         (szum-pin-id goal))))
+                 (szum-test-with-messages
+                  (szum-instruments-send 'refine (szum-pin-id goal)
+                                         "opus-5.5" "high")))
+                (should (equal (buffer-string) before))
+                (should (string-match-p "could not apply"
+                                        (or szum-test-last-message "")))
+                (should (string-match-p "not a fill"
+                                        (or szum-test-last-message ""))))))
+        (set-buffer-modified-p nil)))))
+
+(ert-deftest szum-instruments-test-fill-constitution-reports-impossible ()
+  ;; The fill constitution teaches the negative reply; refine's does not.
+  (should (string-match-p "\"impossible\""
+                          szum-instruments-fill-constitution))
+  (should-not (string-match-p "\"impossible\""
+                              szum-instruments-refine-constitution)))
 
 (ert-deftest szum-instruments-test-reasoning-threaded ()
   ;; The explicit reasoning argument reaches the wire and is stored so a
@@ -508,22 +682,25 @@ send returns first and the reply is applied afterwards."
 
 (ert-deftest szum-instruments-test-hole-detection ()
   ;; The marker is always a hole; a language token only when passed; the
-  ;; description after the marker is captured; "szum-holes" is not a hole.
+  ;; description after the marker is captured; "szumHoles" is not a hole and
+  ;; the old hyphenated "szum-hole" spelling no longer matches.
   (with-temp-buffer
     (fundamental-mode)
     (let ((tokens (szum-hole-tokens-for)))
       (should (member szum-hole-marker tokens))
-      (should (= 1 (length (szum-hole-scan "body = szum-hole" tokens))))
+      (should (= 1 (length (szum-hole-scan "body = szumHole" tokens))))
+      (should-not (szum-hole-scan "body = szum-hole" tokens))
+      (should-not (szum-hole-scan "body = szum-hole \"old\"" tokens))
       (should-not (szum-hole-scan "value = undefined" tokens))
       (let ((holes (szum-hole-scan "value = undefined"
                                    (append (list "undefined") tokens))))
         (should (= 1 (length holes)))
         (should (equal (plist-get (car holes) :token) "undefined")))
       (let ((holes (szum-hole-scan
-                    "body = szum-hole \"parse the header\"" tokens)))
+                    "body = szumHole \"parse the header\"" tokens)))
         (should (= 1 (length holes)))
         (should (equal (plist-get (car holes) :description) "parse the header")))
-      (should-not (szum-hole-scan "szum-holes is a word" tokens))))
+      (should-not (szum-hole-scan "szumHoles is a word" tokens))))
   ;; The hole tokens come from the pin's own buffer, so a language token in a
   ;; Python goal makes a fill request even when it is sent from elsewhere.
   (szum-instruments-tests--with-workspace
@@ -625,7 +802,7 @@ send returns first and the reply is applied afterwards."
   ;; hole and messages the others: one request goes out naming just the
   ;; hole-bearing goal.
   (szum-instruments-tests--with-workspace
-      '(("main.el" . "body = szum-hole \"compute it\"\nDEFINE plain body\n"))
+      '(("main.el" . "body = szumHole \"compute it\"\nDEFINE plain body\n"))
     (let ((buffer (szum-instruments-tests--open)))
       (unwind-protect
           (with-current-buffer buffer
@@ -750,7 +927,7 @@ send returns first and the reply is applied afterwards."
 
 (ert-deftest szum-instruments-test-commands-are-interactive ()
   (dolist (command '(szum-goal szum-pin szum-unpin
-                     szum-refine szum-fill szum-consult szum-send
+                     szum-refine szum-fill szum-consult szum-solve szum-send
                      szum-clear))
     (should (commandp command))
     (should (commandp command t))))

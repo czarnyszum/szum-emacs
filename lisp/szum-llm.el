@@ -347,20 +347,68 @@ Completions as `reasoning_effort'."
         (json-false nil))
     (json-read-from-string string)))
 
+(defun szum-llm--json-parse-preserving-duplicates (string)
+  "Parse JSON STRING with duplicate object keys preserved.
+Objects become alists, so a repeated key remains a repeated entry, while
+arrays become vectors so objects and arrays stay distinguishable.  Signal on
+malformed JSON."
+  (let ((json-object-type 'alist)
+        (json-array-type 'vector)
+        (json-key-type 'symbol)
+        (json-null nil)
+        (json-false nil))
+    (json-read-from-string string)))
+
+(defun szum-llm--json-duplicate-key (value)
+  "Return a one-element list holding the first duplicate object key in VALUE.
+Return nil when VALUE has none.  VALUE must come from
+`szum-llm--json-parse-preserving-duplicates', so objects are alists (a
+repeated key is a repeated entry) and arrays are vectors."
+  (cond
+   ((vectorp value)
+    (let ((index 0)
+          (found nil))
+      (while (and (< index (length value)) (not found))
+        (setq found (szum-llm--json-duplicate-key (aref value index)))
+        (setq index (1+ index)))
+      found))
+   ((consp value)
+    (let ((seen nil)
+          (found nil))
+      (while (and (consp value) (not found))
+        (let* ((entry (car value))
+               (key (car entry)))
+          (if (member key seen)
+              (setq found (list key))
+            (push key seen)
+            (setq found (szum-llm--json-duplicate-key (cdr entry)))))
+        (setq value (cdr value)))
+      found))
+   (t nil)))
+
 (defun szum-llm-parse-json-strict (string)
   "Parse JSON STRING into alists with symbol keys, or signal.
 
 Unlike `szum-llm-parse-json', this refuses invalid JSON instead of accepting
 the lenient extensions of `json-read', such as a trailing comma, and names a
-truncated value.  The native reader supplies the precise complaint when the
-build has one; a build without native JSON falls back to `szum-llm-parse-json'."
-  (if (fboundp 'json-parse-string)
-      (funcall 'json-parse-string string
-               :object-type 'alist
-               :array-type 'list
-               :null-object nil
-               :false-object nil)
-    (szum-llm-parse-json string)))
+truncated value.  It also refuses duplicate object keys at any nesting level;
+the native reader collapses them, so a duplicate-preserving parse checks the
+validated text before the value is used.  The native reader supplies the
+precise complaint when the build has one; a build without native JSON falls
+back to `szum-llm-parse-json'."
+  (let ((value (if (fboundp 'json-parse-string)
+                   (funcall 'json-parse-string string
+                            :object-type 'alist
+                            :array-type 'list
+                            :null-object nil
+                            :false-object nil)
+                 (szum-llm-parse-json string))))
+    (let ((duplicate (szum-llm--json-duplicate-key
+                      (szum-llm--json-parse-preserving-duplicates string))))
+      (when duplicate
+        (error "szum-llm: duplicate JSON object key %S"
+               (symbol-name (car duplicate)))))
+    value))
 
 (defun szum-llm-extract-text (format response)
   "Extract the assistant text from RESPONSE for wire FORMAT."

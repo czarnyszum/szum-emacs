@@ -2,8 +2,8 @@
 
 ;;; Commentary:
 
-;; These tests never touch the network: they cover request shaping, response
-;; extraction, error reporting and secret resolution.
+;; These tests never touch the network: they cover request shaping, strict
+;; JSON parsing, response extraction, error reporting and secret resolution.
 
 ;;; Code:
 
@@ -712,6 +712,39 @@ STOP nil means the response reports no stop reason."
   (should (eq (car (szum-llm--interpret-response 'anthropic 200 "<html>")) 'error))
   (should (eq (car (szum-llm--interpret-response 'anthropic 302 "")) 'error))
   (should (eq (car (szum-llm--interpret-response 'anthropic 204 "")) 'error)))
+
+(ert-deftest szum-llm-test-parse-json-strict-rejects-duplicate-keys ()
+  "Strict JSON parsing refuses duplicate object keys at any nesting level."
+  (dolist (text '("{\"results\":[],\"results\":[1]}"
+                  "{\"a\":1,\"b\":{\"x\":1,\"x\":2}}"
+                  "[{\"a\":1,\"a\":2}]"
+                  "{\"res\\u0075lts\":1,\"results\":2}"
+                  "{\"nil\":1,\"nil\":2}"
+                  "{\"t\":1,\"t\":2}"))
+    (let ((message (condition-case err
+                       (progn (szum-llm-parse-json-strict text) nil)
+                     (error (error-message-string err)))))
+      (should (stringp message))
+      (should (string-match-p "duplicate" message))))
+  ;; Malformed JSON still signals its own parse error.
+  (should-error (szum-llm-parse-json-strict "{\"a\":1,}")))
+
+(ert-deftest szum-llm-test-parse-json-strict-allows-repeated-keys-across-objects ()
+  "The same key in sibling objects is not a duplicate."
+  (let ((value (szum-llm-parse-json-strict "[{\"a\":1},{\"a\":2}]")))
+    (should (= 2 (length value)))
+    (should (equal (alist-get 'a (car value)) 1))
+    (should (equal (alist-get 'a (cadr value)) 2)))
+  (let ((value (szum-llm-parse-json-strict
+                "{\"a\":{\"x\":1},\"b\":{\"x\":2}}")))
+    (should (equal (alist-get 'x (alist-get 'a value)) 1))
+    (should (equal (alist-get 'x (alist-get 'b value)) 2)))
+  (should (equal (szum-llm-parse-json-strict "[]") nil))
+  (should (equal (szum-llm-parse-json-strict "{}") nil)))
+
+(ert-deftest szum-llm-test-parse-json-lenient-keeps-duplicate-keys ()
+  "The lenient provider parser still preserves duplicate keys unchanged."
+  (should (= 2 (length (szum-llm-parse-json "{\"a\":1,\"a\":2}")))))
 
 (provide 'szum-llm-tests)
 ;;; szum-llm-tests.el ends here

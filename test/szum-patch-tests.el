@@ -83,6 +83,11 @@ PINS is a list of (KIND BEG END); nil BEG and END pin the whole file.  Return
      "```json\n{\"edits\":[{\"pin\":1,\"verb\":\"replace\",\"from\":2,\"lines\":[\"TWO\"]}]}\n```\n"
      (1) nil
      "1\nTWO\n3\n4\n")
+    (json-fenced-trailing-prose
+     "1\n2\n3\n4\n" ((goal nil nil))
+     "```json\n{\"edits\":[{\"pin\":1,\"verb\":\"replace\",\"from\":2,\"lines\":[\"TWO\"]}]}\n```\nThanks!\n"
+     (1) nil
+     "1\nTWO\n3\n4\n")
     (json-empty-string-line
      "1\n2\n3\n4\n" ((goal nil nil))
      "{\"edits\":[{\"pin\":1,\"verb\":\"replace\",\"from\":2,\"lines\":[\"A\",\"\",\"B\"]}]}\n"
